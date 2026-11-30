@@ -188,6 +188,7 @@ class PegawaiController extends Controller
 
                 $result = [
                     'id' => $item->id,
+                    'pns_id' => $item->json['id'] ?? null,
                     'nip' => $item->nip,
                     'nama' => $item->name,
                     'email' => $item->email,
