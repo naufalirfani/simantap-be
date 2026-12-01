@@ -142,6 +142,8 @@ class PengembanganStatistikController extends Controller
         $countMsk        = 0;
         $countPotensi    = 0;
 
+        $relevantSubIdsMap = array_flip(array_merge($mskSubIds, $potensiSubIds));
+
         (clone $baseQuery)->with(['penilaian' => function ($q) {
             $q->select(['id', 'pegawai_id', 'penilaian']);
         }])->chunk(150, function ($chunk) use (
@@ -161,6 +163,7 @@ class PengembanganStatistikController extends Controller
             &$countPotensi,
             $mskSubIds,
             $potensiSubIds,
+            $relevantSubIdsMap,
             $standarMap
         ) {
             foreach ($chunk as $pegawai) {
@@ -172,14 +175,34 @@ class PengembanganStatistikController extends Controller
                     ? $penilaianRec->penilaian
                     : null;
 
+                // Filter penilaian to only MSK & Potensi subindikators (and only 'nilai') to keep payload compact
+                $filteredPenilaian = null;
+                if ($penilaianData !== null) {
+                    $filteredPenilaian = [];
+                    foreach ($relevantSubIdsMap as $subId => $_) {
+                        if (isset($penilaianData[$subId])) {
+                            $entry = $penilaianData[$subId];
+                            $filteredPenilaian[$subId] = is_array($entry)
+                                ? ['nilai' => $entry['nilai'] ?? ($entry['hasil'] ?? null)]
+                                : $entry;
+                        }
+                    }
+                }
+
+                // Omit large inline base64 data URIs from repeated employee buckets; frontend falls back to initials
+                $avatar = $pegawai->avatar;
+                if (is_string($avatar) && str_starts_with($avatar, 'data:')) {
+                    $avatar = null;
+                }
+
                 $empInfoMap[$nip] = [
                     'name'      => $pegawai->name,
                     'nip'       => $nip,
                     'jenis_jabatan_id' => $pegawai->jenis_jabatan_id,
                     'jabatan'   => $pegawai->jabatan_name,
                     'unitKerja' => $pegawai->unit_organisasi_name,
-                    'avatar'    => $pegawai->avatar,
-                    'penilaian' => $penilaianData,
+                    'avatar'    => $avatar,
+                    'penilaian' => $filteredPenilaian,
                 ];
 
                 if ($penilaianData === null) {
@@ -291,9 +314,9 @@ class PengembanganStatistikController extends Controller
             $perSubMskResult[] = [
                 'id'    => $sid,
                 'label' => $mskSubLabels[$sid] ?? $sid,
-                'memenuhi_standar' => $this->bucketNips($perSubMskNips[$sid]['memenuhi_standar'], $empInfoMap),
-                'di_bawah_standar' => $this->bucketNips($perSubMskNips[$sid]['di_bawah_standar'], $empInfoMap),
-                'belum_dinilai'    => $this->bucketNips($perSubMskNips[$sid]['belum_dinilai'], $empInfoMap),
+                'memenuhi_standar' => $this->bucketNips($perSubMskNips[$sid]['memenuhi_standar'], $empInfoMap, $sid),
+                'di_bawah_standar' => $this->bucketNips($perSubMskNips[$sid]['di_bawah_standar'], $empInfoMap, $sid),
+                'belum_dinilai'    => $this->bucketNips($perSubMskNips[$sid]['belum_dinilai'], $empInfoMap, $sid),
             ];
         }
 
@@ -303,10 +326,10 @@ class PengembanganStatistikController extends Controller
             $perSubPotensiResult[] = [
                 'id'    => $sid,
                 'label' => $potensiSubLabels[$sid] ?? $sid,
-                'tinggi'        => $this->bucketNips($perSubPotensiNips[$sid]['tinggi'], $empInfoMap),
-                'sedang'        => $this->bucketNips($perSubPotensiNips[$sid]['sedang'], $empInfoMap),
-                'rendah'        => $this->bucketNips($perSubPotensiNips[$sid]['rendah'], $empInfoMap),
-                'belum_dinilai' => $this->bucketNips($perSubPotensiNips[$sid]['belum_dinilai'], $empInfoMap),
+                'tinggi'        => $this->bucketNips($perSubPotensiNips[$sid]['tinggi'], $empInfoMap, $sid),
+                'sedang'        => $this->bucketNips($perSubPotensiNips[$sid]['sedang'], $empInfoMap, $sid),
+                'rendah'        => $this->bucketNips($perSubPotensiNips[$sid]['rendah'], $empInfoMap, $sid),
+                'belum_dinilai' => $this->bucketNips($perSubPotensiNips[$sid]['belum_dinilai'], $empInfoMap, $sid),
             ];
         }
 
@@ -338,15 +361,24 @@ class PengembanganStatistikController extends Controller
     /**
      * Given an array of NIPs and the full employee info map,
      * return {count, employees} resolving each NIP to its info object.
-     * Missing NIPs are silently skipped.
+     * When $onlySubId is provided, only that subindikator's score is included in penilaian.
      */
-    private function bucketNips(array $nips, array &$empInfoMap): array
+    private function bucketNips(array $nips, array &$empInfoMap, ?string $onlySubId = null): array
     {
         $employees = [];
         foreach ($nips as $nip) {
-            if (isset($empInfoMap[$nip])) {
-                $employees[] = $empInfoMap[$nip];
+            if (! isset($empInfoMap[$nip])) {
+                continue;
             }
+            $emp = $empInfoMap[$nip];
+            if ($onlySubId !== null) {
+                $subPenilaian = null;
+                if (is_array($emp['penilaian']) && isset($emp['penilaian'][$onlySubId])) {
+                    $subPenilaian = [$onlySubId => $emp['penilaian'][$onlySubId]];
+                }
+                $emp['penilaian'] = $subPenilaian;
+            }
+            $employees[] = $emp;
         }
         return [
             'count'     => count($employees),
