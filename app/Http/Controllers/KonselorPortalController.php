@@ -1,0 +1,431 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\Konseling;
+use App\Models\Konselor;
+use App\Models\KonselorJadwal;
+use App\Models\KonselorUnavailableDate;
+use Illuminate\Http\Request;
+use Illuminate\Http\Response;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
+
+class KonselorPortalController extends Controller
+{
+    private const PEGAWAI_COLUMNS = 'id,pegawai_id,nip,name,email,unit_organisasi_name,jabatan_name,golongan,avatar,role';
+
+    /**
+     * Resolve the authenticated active counselor by NIP (X-User-Nip header or nip param).
+     */
+    private function resolveKonselor(Request $request): ?Konselor
+    {
+        $nip = trim((string) ($request->header('X-User-Nip') ?: $request->input('nip', '')));
+        if ($nip === '') {
+            return null;
+        }
+
+        return Konselor::with([
+            'pegawai:' . self::PEGAWAI_COLUMNS,
+            'unitKerjas' => fn ($q) => $q->orderBy('kategori')->orderBy('unit_kerja'),
+        ])
+            ->where('status', 'aktif')
+            ->whereHas('pegawai', fn ($q) => $q->where('nip', $nip))
+            ->first();
+    }
+
+    private function forbiddenResponse()
+    {
+        return response()->json([
+            'success' => false,
+            'message' => 'Akses ditolak. Halaman ini hanya dapat diakses oleh konselor manajemen talenta yang aktif.',
+        ], Response::HTTP_FORBIDDEN);
+    }
+
+    /**
+     * Get counselor's own weekly availability schedule and unavailable dates.
+     */
+    public function getJadwals(Request $request)
+    {
+        $konselor = $this->resolveKonselor($request);
+        if (!$konselor) {
+            return $this->forbiddenResponse();
+        }
+
+        $jadwals = KonselorJadwal::where('konselor_id', $konselor->id)
+            ->orderBy('hari')
+            ->orderBy('jam_mulai')
+            ->get();
+
+        $unavailableDates = KonselorUnavailableDate::where('konselor_id', $konselor->id)
+            ->where('tanggal', '>=', now()->toDateString())
+            ->orderBy('tanggal')
+            ->orderBy('jam_mulai')
+            ->get();
+
+        return response()->json([
+            'success' => true,
+            'data' => [
+                'konselor' => $konselor,
+                'jadwals' => $jadwals,
+                'unavailable_dates' => $unavailableDates,
+            ],
+        ], Response::HTTP_OK);
+    }
+
+    /**
+     * Sync counselor's weekly recurring availability slots.
+     */
+    public function syncJadwals(Request $request)
+    {
+        $konselor = $this->resolveKonselor($request);
+        if (!$konselor) {
+            return $this->forbiddenResponse();
+        }
+
+        try {
+            $validated = $request->validate([
+                'slots' => 'present|array',
+                'slots.*.hari' => 'required|integer|min:1|max:7',
+                'slots.*.jam_mulai' => 'required|date_format:H:i',
+                'slots.*.jam_selesai' => 'required|date_format:H:i',
+                'slots.*.is_active' => 'sometimes|boolean',
+            ]);
+
+            // Validate jam_selesai > jam_mulai and no overlaps per day
+            $byDay = [];
+            foreach ($validated['slots'] as $slot) {
+                if ($slot['jam_selesai'] <= $slot['jam_mulai']) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Jam selesai harus lebih besar dari jam mulai.',
+                    ], Response::HTTP_UNPROCESSABLE_ENTITY);
+                }
+                $byDay[$slot['hari']][] = $slot;
+            }
+
+            foreach ($byDay as $daySlots) {
+                usort($daySlots, fn ($a, $b) => strcmp($a['jam_mulai'], $b['jam_mulai']));
+                for ($i = 1; $i < count($daySlots); $i++) {
+                    if ($daySlots[$i]['jam_mulai'] < $daySlots[$i - 1]['jam_selesai']) {
+                        return response()->json([
+                            'success' => false,
+                            'message' => 'Terdapat jadwal yang bertumpuk pada hari yang sama.',
+                        ], Response::HTTP_UNPROCESSABLE_ENTITY);
+                    }
+                }
+            }
+
+            DB::transaction(function () use ($konselor, $validated) {
+                KonselorJadwal::where('konselor_id', $konselor->id)->delete();
+
+                foreach ($validated['slots'] as $slot) {
+                    KonselorJadwal::create([
+                        'konselor_id' => $konselor->id,
+                        'hari' => (int) $slot['hari'],
+                        'jam_mulai' => $slot['jam_mulai'],
+                        'jam_selesai' => $slot['jam_selesai'],
+                        'is_active' => $slot['is_active'] ?? true,
+                    ]);
+                }
+            });
+
+            $jadwals = KonselorJadwal::where('konselor_id', $konselor->id)
+                ->orderBy('hari')
+                ->orderBy('jam_mulai')
+                ->get();
+
+            return response()->json([
+                'success' => true,
+                'data' => $jadwals,
+                'message' => 'Jadwal ketersediaan mingguan berhasil disimpan',
+            ], Response::HTTP_OK);
+        } catch (ValidationException $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Validasi jadwal gagal',
+                'errors' => $e->errors(),
+            ], Response::HTTP_UNPROCESSABLE_ENTITY);
+        } catch (\Throwable $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Gagal menyimpan jadwal konseling',
+                'error' => $e->getMessage(),
+            ], Response::HTTP_INTERNAL_SERVER_ERROR);
+        }
+    }
+
+    /**
+     * Add a specific unavailable date / time blockout for this counselor.
+     */
+    public function storeUnavailableDate(Request $request)
+    {
+        $konselor = $this->resolveKonselor($request);
+        if (!$konselor) {
+            return $this->forbiddenResponse();
+        }
+
+        try {
+            $validated = $request->validate([
+                'tanggal' => 'required|date|after_or_equal:today',
+                'is_all_day' => 'required|boolean',
+                'jam_mulai' => 'nullable|required_if:is_all_day,false|date_format:H:i',
+                'jam_selesai' => 'nullable|required_if:is_all_day,false|date_format:H:i',
+                'alasan' => 'nullable|string|max:255',
+            ]);
+
+            if (!$validated['is_all_day'] && $validated['jam_selesai'] <= $validated['jam_mulai']) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Jam selesai harus lebih besar dari jam mulai.',
+                ], Response::HTTP_UNPROCESSABLE_ENTITY);
+            }
+
+            $item = KonselorUnavailableDate::create([
+                'konselor_id' => $konselor->id,
+                'tanggal' => $validated['tanggal'],
+                'is_all_day' => (bool) $validated['is_all_day'],
+                'jam_mulai' => $validated['is_all_day'] ? null : $validated['jam_mulai'],
+                'jam_selesai' => $validated['is_all_day'] ? null : $validated['jam_selesai'],
+                'alasan' => $validated['alasan'] ?? null,
+            ]);
+
+            return response()->json([
+                'success' => true,
+                'data' => $item,
+                'message' => 'Tanggal tidak tersedia berhasil ditambahkan',
+            ], Response::HTTP_CREATED);
+        } catch (ValidationException $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Validasi gagal',
+                'errors' => $e->errors(),
+            ], Response::HTTP_UNPROCESSABLE_ENTITY);
+        } catch (\Throwable $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Gagal menambahkan tanggal tidak tersedia',
+                'error' => $e->getMessage(),
+            ], Response::HTTP_INTERNAL_SERVER_ERROR);
+        }
+    }
+
+    /**
+     * Remove an unavailable date blockout owned by this counselor.
+     */
+    public function destroyUnavailableDate(Request $request, string $id)
+    {
+        $konselor = $this->resolveKonselor($request);
+        if (!$konselor) {
+            return $this->forbiddenResponse();
+        }
+
+        $item = KonselorUnavailableDate::where('id', $id)
+            ->where('konselor_id', $konselor->id)
+            ->first();
+
+        if (!$item) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Data ketidaksediaan tidak ditemukan',
+            ], Response::HTTP_NOT_FOUND);
+        }
+
+        $item->delete();
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Tanggal tidak tersedia berhasil dihapus',
+        ], Response::HTTP_OK);
+    }
+
+    /**
+     * List counseling requests assigned strictly to the logged-in counselor.
+     */
+    public function getKonselings(Request $request)
+    {
+        $konselor = $this->resolveKonselor($request);
+        if (!$konselor) {
+            return $this->forbiddenResponse();
+        }
+
+        $query = Konseling::with(['pegawai:' . self::PEGAWAI_COLUMNS])
+            ->where('konselor_id', $konselor->id);
+
+        if ($request->filled('status') && in_array($request->get('status'), ['Diajukan', 'Diterima', 'Ditolak', 'Dibatalkan', 'Selesai'], true)) {
+            $query->where('status', $request->get('status'));
+        }
+
+        if ($request->filled('q')) {
+            $k = trim((string) $request->get('q'));
+            $query->where(function ($sub) use ($k) {
+                $sub->where('keperluan', 'ilike', "%{$k}%")
+                    ->orWhere('unit_kerja', 'ilike', "%{$k}%")
+                    ->orWhereHas('pegawai', function ($pq) use ($k) {
+                        $pq->where('name', 'ilike', "%{$k}%")
+                            ->orWhere('nip', 'ilike', "%{$k}%")
+                            ->orWhere('jabatan_name', 'ilike', "%{$k}%");
+                    });
+            });
+        }
+
+        $list = $query->orderByRaw("CASE status WHEN 'Diajukan' THEN 1 WHEN 'Diterima' THEN 2 WHEN 'Selesai' THEN 3 WHEN 'Ditolak' THEN 4 WHEN 'Dibatalkan' THEN 5 ELSE 6 END")
+            ->orderByDesc('tanggal')
+            ->orderBy('jam_mulai')
+            ->get();
+
+        $countsRaw = Konseling::where('konselor_id', $konselor->id)
+            ->select('status', DB::raw('count(*) as total'))
+            ->groupBy('status')
+            ->pluck('total', 'status');
+
+        return response()->json([
+            'success' => true,
+            'data' => $list,
+            'counts' => [
+                'all' => $countsRaw->sum(),
+                'Diajukan' => (int) ($countsRaw['Diajukan'] ?? 0),
+                'Diterima' => (int) ($countsRaw['Diterima'] ?? 0),
+                'Ditolak' => (int) ($countsRaw['Ditolak'] ?? 0),
+                'Dibatalkan' => (int) ($countsRaw['Dibatalkan'] ?? 0),
+                'Selesai' => (int) ($countsRaw['Selesai'] ?? 0),
+            ],
+        ], Response::HTTP_OK);
+    }
+
+    /**
+     * Update status of a counseling session owned by this counselor.
+     */
+    public function updateKonselingStatus(Request $request, string $id)
+    {
+        $konselor = $this->resolveKonselor($request);
+        if (!$konselor) {
+            return $this->forbiddenResponse();
+        }
+
+        $konseling = Konseling::where('id', $id)
+            ->where('konselor_id', $konselor->id)
+            ->first();
+
+        if (!$konseling) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Pengajuan konseling tidak ditemukan atau bukan milik Anda.',
+            ], Response::HTTP_NOT_FOUND);
+        }
+
+        try {
+            $validated = $request->validate([
+                'status' => 'required|in:Diterima,Ditolak,Dibatalkan,Selesai',
+                'catatan_konselor' => 'nullable|string|max:2000',
+            ]);
+
+            $targetStatus = $validated['status'];
+
+            if ($targetStatus === 'Ditolak' && empty(trim((string) ($validated['catatan_konselor'] ?? '')))) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Harap isi alasan penolakan pada catatan konselor.',
+                ], Response::HTTP_UNPROCESSABLE_ENTITY);
+            }
+
+            $konseling->status = $targetStatus;
+            if (array_key_exists('catatan_konselor', $validated)) {
+                $konseling->catatan_konselor = $validated['catatan_konselor'];
+            }
+
+            $now = now();
+            if ($targetStatus === 'Diterima') {
+                $konseling->approved_at = $now;
+            } elseif ($targetStatus === 'Ditolak') {
+                $konseling->rejected_at = $now;
+            } elseif ($targetStatus === 'Dibatalkan') {
+                $konseling->cancelled_at = $now;
+            } elseif ($targetStatus === 'Selesai') {
+                $konseling->completed_at = $now;
+            }
+
+            $konseling->save();
+            $konseling->load(['pegawai:' . self::PEGAWAI_COLUMNS]);
+
+            return response()->json([
+                'success' => true,
+                'data' => $konseling,
+                'message' => "Status konseling berhasil diubah menjadi {$targetStatus}",
+            ], Response::HTTP_OK);
+        } catch (ValidationException $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Validasi gagal',
+                'errors' => $e->errors(),
+            ], Response::HTTP_UNPROCESSABLE_ENTITY);
+        }
+    }
+
+    /**
+     * Save counselor answers to the employee's questions.
+     */
+    public function answerQuestions(Request $request, string $id)
+    {
+        $konselor = $this->resolveKonselor($request);
+        if (!$konselor) {
+            return $this->forbiddenResponse();
+        }
+
+        $konseling = Konseling::where('id', $id)
+            ->where('konselor_id', $konselor->id)
+            ->first();
+
+        if (!$konseling) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Pengajuan konseling tidak ditemukan atau bukan milik Anda.',
+            ], Response::HTTP_NOT_FOUND);
+        }
+
+        try {
+            $validated = $request->validate([
+                'answers' => 'required|array',
+                'answers.*.id' => 'required|string',
+                'answers.*.jawaban' => 'nullable|string|max:2000',
+                'catatan_konselor' => 'nullable|string|max:2000',
+            ]);
+
+            $answerMap = [];
+            foreach ($validated['answers'] as $ans) {
+                $answerMap[$ans['id']] = trim((string) ($ans['jawaban'] ?? ''));
+            }
+
+            $questions = $konseling->pertanyaan ?? [];
+            $nowIso = now()->toIso8601String();
+            foreach ($questions as &$q) {
+                $qid = $q['id'] ?? null;
+                if ($qid !== null && array_key_exists($qid, $answerMap)) {
+                    $text = $answerMap[$qid];
+                    $q['jawaban'] = $text !== '' ? $text : null;
+                    $q['answered_at'] = $text !== '' ? ($q['answered_at'] ?? $nowIso) : null;
+                }
+            }
+            unset($q);
+
+            $konseling->pertanyaan = $questions;
+            if (array_key_exists('catatan_konselor', $validated)) {
+                $konseling->catatan_konselor = $validated['catatan_konselor'];
+            }
+            $konseling->save();
+            $konseling->load(['pegawai:' . self::PEGAWAI_COLUMNS]);
+
+            return response()->json([
+                'success' => true,
+                'data' => $konseling,
+                'message' => 'Jawaban pertanyaan konseling berhasil disimpan',
+            ], Response::HTTP_OK);
+        } catch (ValidationException $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Validasi gagal',
+                'errors' => $e->errors(),
+            ], Response::HTTP_UNPROCESSABLE_ENTITY);
+        }
+    }
+}

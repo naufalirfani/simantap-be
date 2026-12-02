@@ -4,6 +4,9 @@ use App\Http\Controllers\AuthController;
 use App\Http\Controllers\DaftarKotakController;
 use App\Http\Controllers\IndikatorController;
 use App\Http\Controllers\InstrumenController;
+use App\Http\Controllers\KonselingController;
+use App\Http\Controllers\KonselorController;
+use App\Http\Controllers\KonselorPortalController;
 use App\Http\Controllers\LampiranAsesmenController;
 use App\Http\Controllers\PegawaiController;
 use App\Http\Controllers\PengajuanPenilaianController;
@@ -105,4 +108,27 @@ Route::middleware(['log.api.requests', 'verify.api.token', 'whitelist.ip'])->gro
 
     // Umpan Balik 360 Routes
     Route::post('umpan-balik-360/sync', [UmpanBalik360Controller::class, 'sync']);
+
+    // Konselor Manajemen Talenta Routes
+    Route::get('konselors/by-nip/{nip}', [KonselorController::class, 'byNip']);
+    Route::get('konselors/unit-kerja-options', [KonselorController::class, 'unitKerjaOptions']);
+    Route::get('konselors', [KonselorController::class, 'index']);
+    Route::post('konselors', [KonselorController::class, 'store']);
+    Route::put('konselors/{id}', [KonselorController::class, 'update']);
+    Route::delete('konselors/{id}', [KonselorController::class, 'destroy']);
+
+    // Konselor Portal Routes (strictly scoped to logged-in counselor via X-User-Nip)
+    Route::get('konselor-portal/jadwals', [KonselorPortalController::class, 'getJadwals']);
+    Route::post('konselor-portal/jadwals/sync', [KonselorPortalController::class, 'syncJadwals']);
+    Route::post('konselor-portal/unavailable-dates', [KonselorPortalController::class, 'storeUnavailableDate']);
+    Route::delete('konselor-portal/unavailable-dates/{id}', [KonselorPortalController::class, 'destroyUnavailableDate']);
+    Route::get('konselor-portal/konselings', [KonselorPortalController::class, 'getKonselings']);
+    Route::post('konselor-portal/konselings/{id}/status', [KonselorPortalController::class, 'updateKonselingStatus']);
+    Route::post('konselor-portal/konselings/{id}/answer-questions', [KonselorPortalController::class, 'answerQuestions']);
+
+    // Konseling Employee Routes
+    Route::get('konselings/pegawai/{pegawai_id}/available-info', [KonselingController::class, 'availableInfo']);
+    Route::get('konselings/pegawai/{pegawai_id}', [KonselingController::class, 'byPegawai']);
+    Route::post('konselings', [KonselingController::class, 'store']);
+    Route::delete('konselings/{id}', [KonselingController::class, 'destroy']);
 });

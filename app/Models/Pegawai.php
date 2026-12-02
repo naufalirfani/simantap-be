@@ -77,4 +77,9 @@ class Pegawai extends Model
     {
         return $this->hasOne(Suksesor::class, 'pegawai_id', 'id');
     }
+
+    public function konselor()
+    {
+        return $this->hasOne(Konselor::class, 'pegawai_id', 'id');
+    }
 }
