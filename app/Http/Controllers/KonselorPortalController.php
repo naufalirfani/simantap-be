@@ -9,6 +9,7 @@ use App\Models\KonselorUnavailableDate;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 
 class KonselorPortalController extends Controller
@@ -249,6 +250,8 @@ class KonselorPortalController extends Controller
             return $this->forbiddenResponse();
         }
 
+        Konseling::autoRejectExpired();
+
         $query = Konseling::with(['pegawai:' . self::PEGAWAI_COLUMNS])
             ->where('konselor_id', $konselor->id);
 
@@ -303,6 +306,8 @@ class KonselorPortalController extends Controller
             return $this->forbiddenResponse();
         }
 
+        Konseling::autoRejectExpired();
+
         $konseling = Konseling::where('id', $id)
             ->where('konselor_id', $konselor->id)
             ->first();
@@ -321,6 +326,31 @@ class KonselorPortalController extends Controller
             ]);
 
             $targetStatus = $validated['status'];
+
+            if ($targetStatus === 'Diterima') {
+                if ($konseling->status !== 'Diajukan') {
+                    return response()->json([
+                        'success' => false,
+                        'message' => "Pengajuan tidak dapat diterima karena berstatus {$konseling->status}.",
+                    ], Response::HTTP_UNPROCESSABLE_ENTITY);
+                }
+
+                // Enforce 1 counselor = 1 employee at the same overlapping time
+                $hasOverlap = Konseling::where('konselor_id', $konselor->id)
+                    ->where('id', '!=', $konseling->id)
+                    ->where('status', 'Diterima')
+                    ->whereDate('tanggal', $konseling->tanggal)
+                    ->where('jam_mulai', '<', $konseling->jam_selesai)
+                    ->where('jam_selesai', '>', $konseling->jam_mulai)
+                    ->exists();
+
+                if ($hasOverlap) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Anda sudah memiliki jadwal konseling yang diterima pada waktu yang sama.',
+                    ], Response::HTTP_UNPROCESSABLE_ENTITY);
+                }
+            }
 
             if ($targetStatus === 'Ditolak' && empty(trim((string) ($validated['catatan_konselor'] ?? '')))) {
                 return response()->json([
@@ -427,5 +457,113 @@ class KonselorPortalController extends Controller
                 'errors' => $e->errors(),
             ], Response::HTTP_UNPROCESSABLE_ENTITY);
         }
+    }
+
+    /**
+     * Attach or update consultation recording (link or video file) for this counselor's session.
+     */
+    public function uploadRekaman(Request $request, string $id)
+    {
+        $konselor = $this->resolveKonselor($request);
+        if (!$konselor) {
+            return $this->forbiddenResponse();
+        }
+
+        $konseling = Konseling::where('id', $id)
+            ->where('konselor_id', $konselor->id)
+            ->first();
+
+        if (!$konseling) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Pengajuan konseling tidak ditemukan atau bukan milik Anda.',
+            ], Response::HTTP_NOT_FOUND);
+        }
+
+        try {
+            $validated = $request->validate([
+                'rekaman_type' => 'required|in:link,file',
+                'rekaman_url' => 'nullable|required_if:rekaman_type,link|url|max:1000',
+                'rekaman_file' => 'nullable|required_if:rekaman_type,file|file|mimes:mp4,webm,mov,mkv,avi,m4v|max:102400',
+            ]);
+
+            if ($konseling->rekaman_path && Storage::disk('local')->exists($konseling->rekaman_path)) {
+                Storage::disk('local')->delete($konseling->rekaman_path);
+            }
+
+            if ($validated['rekaman_type'] === 'link') {
+                $konseling->rekaman_type = 'link';
+                $konseling->rekaman_url = trim($validated['rekaman_url']);
+                $konseling->rekaman_path = null;
+                $konseling->rekaman_filename = null;
+            } else {
+                $file = $request->file('rekaman_file');
+                $path = $file->store("konseling-rekaman/{$konseling->id}", 'local');
+                $konseling->rekaman_type = 'file';
+                $konseling->rekaman_path = $path;
+                $konseling->rekaman_filename = $file->getClientOriginalName();
+                $konseling->rekaman_url = null;
+            }
+
+            $konseling->save();
+            $konseling->load(['pegawai:' . self::PEGAWAI_COLUMNS]);
+
+            return response()->json([
+                'success' => true,
+                'data' => $konseling,
+                'message' => 'Rekaman konsultasi berhasil dilampirkan',
+            ], Response::HTTP_OK);
+        } catch (ValidationException $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Validasi rekaman gagal',
+                'errors' => $e->errors(),
+            ], Response::HTTP_UNPROCESSABLE_ENTITY);
+        } catch (\Throwable $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Gagal melampirkan rekaman konsultasi',
+                'error' => $e->getMessage(),
+            ], Response::HTTP_INTERNAL_SERVER_ERROR);
+        }
+    }
+
+    /**
+     * Remove consultation recording attachment.
+     */
+    public function deleteRekaman(Request $request, string $id)
+    {
+        $konselor = $this->resolveKonselor($request);
+        if (!$konselor) {
+            return $this->forbiddenResponse();
+        }
+
+        $konseling = Konseling::where('id', $id)
+            ->where('konselor_id', $konselor->id)
+            ->first();
+
+        if (!$konseling) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Pengajuan konseling tidak ditemukan atau bukan milik Anda.',
+            ], Response::HTTP_NOT_FOUND);
+        }
+
+        if ($konseling->rekaman_path && Storage::disk('local')->exists($konseling->rekaman_path)) {
+            Storage::disk('local')->delete($konseling->rekaman_path);
+        }
+
+        $konseling->rekaman_type = null;
+        $konseling->rekaman_url = null;
+        $konseling->rekaman_path = null;
+        $konseling->rekaman_filename = null;
+        $konseling->save();
+        $konseling->load(['pegawai:' . self::PEGAWAI_COLUMNS]);
+
+        return response()->json([
+            'success' => true,
+            'data' => $konseling,
+            'message' => 'Lampiran rekaman konsultasi berhasil dihapus',
+        ], Response::HTTP_OK);
     }
 }

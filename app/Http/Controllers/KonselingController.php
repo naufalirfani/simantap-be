@@ -12,6 +12,8 @@ use App\Models\PetaJabatan;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
@@ -162,6 +164,8 @@ class KonselingController extends Controller
      */
     public function availableInfo(string $pegawai_id)
     {
+        Konseling::autoRejectExpired();
+
         $pegawai = Pegawai::with('petaJabatan')->find($pegawai_id);
         if (!$pegawai) {
             return response()->json([
@@ -213,6 +217,8 @@ class KonselingController extends Controller
      */
     public function byPegawai(string $pegawai_id)
     {
+        Konseling::autoRejectExpired();
+
         $pegawai = Pegawai::find($pegawai_id);
         if (!$pegawai) {
             return response()->json([
@@ -245,6 +251,8 @@ class KonselingController extends Controller
     public function store(Request $request)
     {
         try {
+            Konseling::autoRejectExpired();
+
             $validated = $request->validate([
                 'pegawai_id' => 'required|uuid|exists:pegawai,id',
                 'konselor_id' => 'required|uuid|exists:konselors,id',
@@ -318,17 +326,38 @@ class KonselingController extends Controller
                 }
             }
 
-            $konseling = Konseling::create([
-                'pegawai_id' => $validated['pegawai_id'],
-                'konselor_id' => $konselor->id,
-                'unit_kerja' => $targetUnit?->unit_kerja ?? $pegawai->unit_organisasi_name,
-                'tanggal' => $validated['tanggal'],
-                'jam_mulai' => $validated['jam_mulai'],
-                'jam_selesai' => $validated['jam_selesai'],
-                'keperluan' => trim($validated['keperluan']),
-                'pertanyaan' => $formattedQuestions,
-                'status' => 'Diajukan',
-            ]);
+            $konseling = DB::transaction(function () use ($validated, $konselor, $targetUnit, $pegawai, $formattedQuestions) {
+                $slotTaken = Konseling::where('konselor_id', $konselor->id)
+                    ->whereIn('status', ['Diajukan', 'Diterima'])
+                    ->whereDate('tanggal', $validated['tanggal'])
+                    ->where('jam_mulai', '<', $validated['jam_selesai'])
+                    ->where('jam_selesai', '>', $validated['jam_mulai'])
+                    ->lockForUpdate()
+                    ->exists();
+
+                if ($slotTaken) {
+                    return null;
+                }
+
+                return Konseling::create([
+                    'pegawai_id' => $validated['pegawai_id'],
+                    'konselor_id' => $konselor->id,
+                    'unit_kerja' => $targetUnit?->unit_kerja ?? $pegawai->unit_organisasi_name,
+                    'tanggal' => $validated['tanggal'],
+                    'jam_mulai' => $validated['jam_mulai'],
+                    'jam_selesai' => $validated['jam_selesai'],
+                    'keperluan' => trim($validated['keperluan']),
+                    'pertanyaan' => $formattedQuestions,
+                    'status' => 'Diajukan',
+                ]);
+            });
+
+            if (!$konseling) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Slot waktu tersebut baru saja dipesan oleh pegawai lain. Silakan pilih waktu lain.',
+                ], Response::HTTP_UNPROCESSABLE_ENTITY);
+            }
 
             $konseling->load([
                 'konselor:id,pegawai_id,status',
@@ -390,5 +419,33 @@ class KonselingController extends Controller
             'success' => true,
             'message' => 'Pengajuan konsultasi berhasil dihapus',
         ], Response::HTTP_OK);
+    }
+
+    /**
+     * Stream or download uploaded consultation video recording.
+     */
+    public function downloadRekaman(string $id)
+    {
+        $konseling = Konseling::find($id);
+        if (!$konseling || $konseling->rekaman_type !== 'file' || !$konseling->rekaman_path) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Rekaman konsultasi tidak ditemukan',
+            ], Response::HTTP_NOT_FOUND);
+        }
+
+        if (!Storage::disk('local')->exists($konseling->rekaman_path)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'File rekaman tidak ditemukan di server',
+            ], Response::HTTP_NOT_FOUND);
+        }
+
+        $fullPath = Storage::disk('local')->path($konseling->rekaman_path);
+        $filename = $konseling->rekaman_filename ?: basename($fullPath);
+
+        return response()->file($fullPath, [
+            'Content-Disposition' => 'inline; filename="' . $filename . '"',
+        ]);
     }
 }

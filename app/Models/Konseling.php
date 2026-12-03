@@ -22,6 +22,10 @@ class Konseling extends Model
         'pertanyaan',
         'status',
         'catatan_konselor',
+        'rekaman_type',
+        'rekaman_url',
+        'rekaman_path',
+        'rekaman_filename',
         'approved_at',
         'rejected_at',
         'cancelled_at',
@@ -45,5 +49,36 @@ class Konseling extends Model
     public function konselor()
     {
         return $this->belongsTo(Konselor::class, 'konselor_id', 'id');
+    }
+
+    /**
+     * Automatically reject pending ('Diajukan') counseling requests whose scheduled end time has passed.
+     */
+    public static function autoRejectExpired(): int
+    {
+        $now = now();
+        $today = $now->toDateString();
+        $nowTime = $now->format('H:i');
+
+        $expired = static::where('status', 'Diajukan')
+            ->where(function ($q) use ($today, $nowTime) {
+                $q->where('tanggal', '<', $today)
+                    ->orWhere(function ($sub) use ($today, $nowTime) {
+                        $sub->where('tanggal', '=', $today)
+                            ->where('jam_selesai', '<=', $nowTime);
+                    });
+            })
+            ->get();
+
+        foreach ($expired as $item) {
+            $item->status = 'Ditolak';
+            $item->rejected_at = $now;
+            if (empty(trim((string) $item->catatan_konselor))) {
+                $item->catatan_konselor = 'Ditolak otomatis oleh sistem karena melewati batas waktu pelaksanaan konseling tanpa persetujuan konselor.';
+            }
+            $item->save();
+        }
+
+        return $expired->count();
     }
 }
