@@ -118,6 +118,7 @@ Route::middleware(['log.api.requests', 'verify.api.token', 'whitelist.ip'])->gro
     Route::delete('konselors/{id}', [KonselorController::class, 'destroy']);
 
     // Konselor Portal Routes (strictly scoped to logged-in counselor via X-User-Nip)
+    Route::get('konselor-portal/pegawai/{pegawai_nip}/access', [KonselorPortalController::class, 'canViewPegawaiDetail']);
     Route::get('konselor-portal/jadwals', [KonselorPortalController::class, 'getJadwals']);
     Route::post('konselor-portal/jadwals/sync', [KonselorPortalController::class, 'syncJadwals']);
     Route::post('konselor-portal/unavailable-dates', [KonselorPortalController::class, 'storeUnavailableDate']);

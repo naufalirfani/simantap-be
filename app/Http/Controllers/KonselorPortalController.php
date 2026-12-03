@@ -566,4 +566,29 @@ class KonselorPortalController extends Controller
             'message' => 'Lampiran rekaman konsultasi berhasil dihapus',
         ], Response::HTTP_OK);
     }
+
+    /**
+     * Check if the logged-in counselor is allowed to view a specific employee's detail page.
+     * Allowed ONLY when there is an active counseling with status 'Diterima' for this counselor and employee NIP.
+     */
+    public function canViewPegawaiDetail(Request $request, string $pegawai_nip)
+    {
+        $konselor = $this->resolveKonselor($request);
+        if (!$konselor) {
+            return $this->forbiddenResponse();
+        }
+
+        Konseling::autoRejectExpired();
+
+        $konseling = Konseling::where('konselor_id', $konselor->id)
+            ->where('status', 'Diterima')
+            ->whereHas('pegawai', fn ($q) => $q->where('nip', $pegawai_nip))
+            ->first();
+
+        return response()->json([
+            'success' => true,
+            'allowed' => (bool) $konseling,
+            'konseling_id' => $konseling?->id,
+        ], Response::HTTP_OK);
+    }
 }
