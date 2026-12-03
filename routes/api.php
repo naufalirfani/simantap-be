@@ -129,7 +129,8 @@ Route::middleware(['log.api.requests', 'verify.api.token', 'whitelist.ip'])->gro
     Route::post('konselor-portal/konselings/{id}/rekaman', [KonselorPortalController::class, 'uploadRekaman']);
     Route::delete('konselor-portal/konselings/{id}/rekaman', [KonselorPortalController::class, 'deleteRekaman']);
 
-    // Konseling Employee Routes
+    // Konseling Employee & Admin Routes
+    Route::get('konselings', [KonselingController::class, 'adminIndex']);
     Route::get('konselings/pegawai/{pegawai_id}/available-info', [KonselingController::class, 'availableInfo']);
     Route::get('konselings/pegawai/{pegawai_id}', [KonselingController::class, 'byPegawai']);
     Route::get('konselings/{id}/rekaman', [KonselingController::class, 'downloadRekaman']);

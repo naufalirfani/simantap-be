@@ -160,6 +160,99 @@ class KonselingController extends Controller
     }
 
     /**
+     * Admin monitoring endpoint: list all counseling requests with filters and summary stats.
+     */
+    public function adminIndex(Request $request)
+    {
+        Konseling::autoRejectExpired();
+
+        $query = Konseling::with([
+            'pegawai:' . self::PEGAWAI_COLUMNS,
+            'konselor:id,pegawai_id,status',
+            'konselor.pegawai:' . self::PEGAWAI_COLUMNS,
+        ]);
+
+        if ($request->filled('status') && in_array($request->get('status'), ['Diajukan', 'Diterima', 'Ditolak', 'Dibatalkan', 'Selesai'], true)) {
+            $query->where('status', $request->get('status'));
+        }
+
+        if ($request->filled('konselor_id')) {
+            $query->where('konselor_id', $request->get('konselor_id'));
+        }
+
+        if ($request->filled('unit_kerja')) {
+            $query->where('unit_kerja', $request->get('unit_kerja'));
+        }
+
+        if ($request->filled('tanggal_dari')) {
+            $query->whereDate('tanggal', '>=', $request->get('tanggal_dari'));
+        }
+
+        if ($request->filled('tanggal_sampai')) {
+            $query->whereDate('tanggal', '<=', $request->get('tanggal_sampai'));
+        }
+
+        if ($request->filled('q')) {
+            $k = trim((string) $request->get('q'));
+            $query->where(function ($sub) use ($k) {
+                $sub->where('keperluan', 'ilike', "%{$k}%")
+                    ->orWhere('unit_kerja', 'ilike', "%{$k}%")
+                    ->orWhereHas('pegawai', function ($pq) use ($k) {
+                        $pq->where('name', 'ilike', "%{$k}%")
+                            ->orWhere('nip', 'ilike', "%{$k}%")
+                            ->orWhere('jabatan_name', 'ilike', "%{$k}%");
+                    })
+                    ->orWhereHas('konselor.pegawai', function ($kq) use ($k) {
+                        $kq->where('name', 'ilike', "%{$k}%")
+                            ->orWhere('nip', 'ilike', "%{$k}%");
+                    });
+            });
+        }
+
+        $list = $query->orderByDesc('tanggal')
+            ->orderBy('jam_mulai')
+            ->orderByDesc('created_at')
+            ->get();
+
+        $countsRaw = Konseling::select('status', DB::raw('count(*) as total'))
+            ->groupBy('status')
+            ->pluck('total', 'status');
+
+        $unitKerjas = Konseling::whereNotNull('unit_kerja')
+            ->distinct()
+            ->orderBy('unit_kerja')
+            ->pluck('unit_kerja')
+            ->values();
+
+        $konselors = Konselor::with('pegawai:id,nip,name')
+            ->get()
+            ->map(fn ($k) => [
+                'id' => $k->id,
+                'name' => $k->pegawai?->name ?? '-',
+                'nip' => $k->pegawai?->nip ?? '-',
+            ])
+            ->sortBy('name')
+            ->values();
+
+        return response()->json([
+            'success' => true,
+            'data' => $list,
+            'stats' => [
+                'total' => $countsRaw->sum(),
+                'Diajukan' => (int) ($countsRaw['Diajukan'] ?? 0),
+                'Diterima' => (int) ($countsRaw['Diterima'] ?? 0),
+                'Selesai' => (int) ($countsRaw['Selesai'] ?? 0),
+                'Ditolak' => (int) ($countsRaw['Ditolak'] ?? 0),
+                'Dibatalkan' => (int) ($countsRaw['Dibatalkan'] ?? 0),
+            ],
+            'filters' => [
+                'unit_kerjas' => $unitKerjas,
+                'konselors' => $konselors,
+            ],
+        ], Response::HTTP_OK);
+    }
+
+    /**
      * Get counseling availability info for a given pegawai (matching their Eselon II / Kantor Daerah unit).
      */
     public function availableInfo(string $pegawai_id)
