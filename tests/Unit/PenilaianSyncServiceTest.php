@@ -112,4 +112,47 @@ class PenilaianSyncServiceTest extends TestCase
         $this->expectNotToPerformAssertions();
         $method->invoke($service, 'SKP API', '199001012020011001');
     }
+
+    public function test_resolve_kegiatan_pegawai_jumlah_jp(): void
+    {
+        $service = new PenilaianSyncService();
+        $reflection = new \ReflectionClass($service);
+        $method = $reflection->getMethod('resolveKegiatanPegawaiJumlahJp');
+        $method->setAccessible(true);
+
+        // 1. Explicit jumlah_jp > 0 (top-level or nested in kegiatan) should be used directly
+        $this->assertEquals(4.0, $method->invoke($service, [
+            'jumlah_jp' => 4,
+            'kegiatan' => ['jam_mulai' => '08:00:00', 'jam_selesai' => '11:00:00'],
+        ]));
+        $this->assertEquals(2.0, $method->invoke($service, [
+            'kegiatan' => ['jumlah_jp' => 2, 'jam_mulai' => '10:00:00', 'jam_selesai' => '15:00:00'],
+        ]));
+
+        // 2. jumlah_jp null / empty / 0 -> calculate from jam_mulai & jam_selesai (1 JP = 90 minutes)
+        // 10:00 to 13:00 = 180 minutes = 2.0 JP
+        $this->assertEquals(2.0, $method->invoke($service, [
+            'jumlah_jp' => null,
+            'kegiatan' => ['jam_mulai' => '10:00:00', 'jam_selesai' => '13:00:00'],
+        ]));
+
+        // 08:30 to 10:00 = 90 minutes = 1.0 JP
+        $this->assertEquals(1.0, $method->invoke($service, [
+            'jumlah_jp' => '',
+            'kegiatan' => ['jam_mulai' => '08:30:00', 'jam_selesai' => '10:00:00'],
+        ]));
+
+        // 09:00 to 11:15 = 135 minutes = 1.5 JP
+        $this->assertEquals(1.5, $method->invoke($service, [
+            'jumlah_jp' => 0,
+            'jam_mulai' => '09:00',
+            'jam_selesai' => '11:15',
+        ]));
+
+        // 3. Missing jam_mulai/jam_selesai or invalid range -> 0.0
+        $this->assertEquals(0.0, $method->invoke($service, [
+            'jumlah_jp' => 0,
+            'kegiatan' => ['jam_mulai' => null, 'jam_selesai' => null],
+        ]));
+    }
 }

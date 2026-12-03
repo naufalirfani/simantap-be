@@ -1127,7 +1127,7 @@ class PenilaianSyncService
                     'nipBaru' => (string) ($record['nip'] ?? ''),
                     'nipLama' => '',
                     'createdAt' => $approvedAt,
-                    'jumlahJam' => (float) ($record['jumlah_jp'] ?? 0),
+                    'jumlahJam' => $this->resolveKegiatanPegawaiJumlahJp($record),
                     'updatedAt' => $approvedAt,
                     'namaKursus' => (string) (data_get($record, 'kegiatan.nama_kegiatan').': '.data_get($record, 'kegiatan.judul_tema') ?? ''),
                     'tahunKursus' => $tahunKursus,
@@ -1151,6 +1151,44 @@ class PenilaianSyncService
             Log::error("KegiatanPegawai API error for NIP {$nip}: ".$e->getMessage());
 
             return null;
+        }
+    }
+
+    /**
+     * Resolve JP (jumlahJam) for a kegiatan-pegawai record.
+     * Falls back to calculating duration from jam_mulai and jam_selesai (1 JP = 90 minutes)
+     * when jumlah_jp is null, empty, or 0.
+     */
+    private function resolveKegiatanPegawaiJumlahJp(array $record): float
+    {
+        $rawJp = $record['jumlah_jp'] ?? data_get($record, 'kegiatan.jumlah_jp');
+        if ($rawJp !== null && $rawJp !== '' && is_numeric($rawJp) && (float) $rawJp > 0) {
+            return (float) $rawJp;
+        }
+
+        $jamMulai = $record['jam_mulai'] ?? data_get($record, 'kegiatan.jam_mulai');
+        $jamSelesai = $record['jam_selesai'] ?? data_get($record, 'kegiatan.jam_selesai');
+
+        if (empty($jamMulai) || empty($jamSelesai)) {
+            return 0.0;
+        }
+
+        try {
+            $mulaiStr = str_replace('.', ':', trim((string) $jamMulai));
+            $selesaiStr = str_replace('.', ':', trim((string) $jamSelesai));
+
+            $mulai = \Carbon\Carbon::parse($mulaiStr);
+            $selesai = \Carbon\Carbon::parse($selesaiStr);
+
+            if ($selesai->lessThanOrEqualTo($mulai)) {
+                return 0.0;
+            }
+
+            $minutes = $mulai->diffInMinutes($selesai);
+
+            return round($minutes / 90, 2);
+        } catch (\Exception $e) {
+            return 0.0;
         }
     }
 
