@@ -12,6 +12,7 @@ use App\Http\Controllers\PegawaiController;
 use App\Http\Controllers\PengajuanPenilaianController;
 use App\Http\Controllers\PengembanganStatistikController;
 use App\Http\Controllers\PenilaianController;
+use App\Http\Controllers\PenilaianLogController;
 use App\Http\Controllers\PetaJabatanController;
 use App\Http\Controllers\RiwayatAsesmenController;
 use App\Http\Controllers\SettingBobot360Controller;
@@ -55,6 +56,10 @@ Route::middleware(['log.api.requests', 'verify.api.token', 'whitelist.ip'])->gro
     Route::get('pegawai/rekomendasi/{peta_jabatan_id}/export', [PegawaiController::class, 'exportRecommend']);
     Route::get('pegawai/rekomendasi/{peta_jabatan_id}', [PegawaiController::class, 'recommend']);
     Route::get('pegawai/{nip}', [PegawaiController::class, 'show']);
+
+    // Penilaian Log Perubahan Kotak Talenta Routes
+    Route::get('penilaian-logs', [PenilaianLogController::class, 'index']);
+    Route::get('penilaian-logs/pegawai/{pegawai_id}', [PenilaianLogController::class, 'byPegawai']);
 
     // Penilaian Routes
     // Custom routes must be declared BEFORE apiResource to prevent {penilaian} wildcard from catching them
