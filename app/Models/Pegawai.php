@@ -35,6 +35,7 @@ class Pegawai extends Model
         'riwayat_sertifikasi',
         'riwayat_pendidikan',
         'riwayat_umpan_balik',
+        'riwayat_hukdis',
         'last_sync_penilaian',
     ];
 
@@ -47,6 +48,7 @@ class Pegawai extends Model
         'riwayat_sertifikasi'              => 'array',
         'riwayat_pendidikan'               => 'array',
         'riwayat_umpan_balik'              => 'array',
+        'riwayat_hukdis'                   => 'array',
         'last_sync_penilaian'              => 'datetime',
     ];
 

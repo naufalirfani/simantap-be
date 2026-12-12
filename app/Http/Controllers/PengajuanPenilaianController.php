@@ -84,13 +84,17 @@ class PengajuanPenilaianController extends Controller
     public function store(Request $request)
     {
         try {
-            // Handle both file upload and bukti_dukung string input
+            $isSertifikasi = $this->isSertifikasiSubindikator((string) $request->input('subindikator_id', ''));
+
+            // Handle both file upload and bukti_dukung string input (or sertifikasi selection)
             if ($request->hasFile('file')) {
                 // File upload validation
                 $validated = $request->validate([
                     'pegawai_id' => 'required|uuid|exists:pegawai,id',
                     'subindikator_id' => 'required|uuid|exists:subindikators,id',
-                    'instrumen_id' => 'required|uuid|exists:instrumens,id',
+                    'instrumen_id' => $isSertifikasi ? 'sometimes|uuid|exists:instrumens,id|nullable' : 'required|uuid|exists:instrumens,id',
+                    'sertifikasi_id' => 'sometimes|string|max:255|nullable',
+                    'sertifikasi_data' => 'sometimes|array|nullable',
                     'file' => 'required|file|max:10240', // max 10MB
                     'status' => 'required|string|max:255',
                     'tanggal_sk' => 'sometimes|date|nullable',
@@ -103,7 +107,8 @@ class PengajuanPenilaianController extends Controller
                 ]);
                 
                 // Check if employee already has a "Diajukan" submission for this subindikator
-                if ($validated['status'] === 'Diajukan') {
+                // (Multiple concurrent submissions are allowed for Sertifikasi / Diklat Kepemimpinan)
+                if ($validated['status'] === 'Diajukan' && ! $isSertifikasi) {
                     $existingDiajukan = PengajuanPenilaian::where('pegawai_id', $validated['pegawai_id'])
                         ->where('subindikator_id', $validated['subindikator_id'])
                         ->where('status', 'Diajukan')
@@ -115,6 +120,22 @@ class PengajuanPenilaianController extends Controller
                             'message' => 'Validation failed',
                             'errors' => [
                                 'status' => ['Pengajuan sedang diproses untuk penilaian yang sama'],
+                            ],
+                        ], Response::HTTP_UNPROCESSABLE_ENTITY);
+                    }
+                }
+
+                if ($isSertifikasi && ! empty($validated['sertifikasi_id'])) {
+                    $duplicateSert = PengajuanPenilaian::where('pegawai_id', $validated['pegawai_id'])
+                        ->where('sertifikasi_id', $validated['sertifikasi_id'])
+                        ->whereIn('status', ['Diajukan', 'Diterima'])
+                        ->exists();
+                    if ($duplicateSert) {
+                        return response()->json([
+                            'success' => false,
+                            'message' => 'Validation failed',
+                            'errors' => [
+                                'sertifikasi_id' => ['Sertifikasi ini sudah diajukan atau sudah diterima'],
                             ],
                         ], Response::HTTP_UNPROCESSABLE_ENTITY);
                     }
@@ -150,7 +171,9 @@ class PengajuanPenilaianController extends Controller
                 $pengajuanPenilaian = PengajuanPenilaian::create([
                     'pegawai_id' => $validated['pegawai_id'],
                     'subindikator_id' => $validated['subindikator_id'],
-                    'instrumen_id' => $validated['instrumen_id'],
+                    'instrumen_id' => $validated['instrumen_id'] ?? null,
+                    'sertifikasi_id' => $validated['sertifikasi_id'] ?? null,
+                    'sertifikasi_data' => $validated['sertifikasi_data'] ?? null,
                     'bukti_dukung' => $filePath,
                     'original_filename' => $file->getClientOriginalName(),
                     'file_size' => $file->getSize(),
@@ -163,12 +186,15 @@ class PengajuanPenilaianController extends Controller
                     'catatan' => $validated['catatan'] ?? null,
                 ]);
             } else {
-                // String bukti_dukung input (fallback)
+                // String bukti_dukung or sertifikasi selection without file upload
                 $validated = $request->validate([
                     'pegawai_id' => 'required|uuid|exists:pegawai,id',
                     'subindikator_id' => 'required|uuid|exists:subindikators,id',
-                    'instrumen_id' => 'required|uuid|exists:instrumens,id',
+                    'instrumen_id' => $isSertifikasi ? 'sometimes|uuid|exists:instrumens,id|nullable' : 'required|uuid|exists:instrumens,id',
+                    'sertifikasi_id' => $isSertifikasi ? 'required|string|max:255' : 'sometimes|string|max:255|nullable',
+                    'sertifikasi_data' => 'sometimes|array|nullable',
                     'bukti_dukung' => 'required|string|max:255',
+                    'file' => $isSertifikasi ? 'required|file|max:10240' : 'sometimes|file|max:10240',
                     'status' => 'required|string|max:255',
                     'tanggal_sk' => 'sometimes|date|nullable',
                     'masa_berlaku_mulai' => 'sometimes|date|nullable',
@@ -178,7 +204,8 @@ class PengajuanPenilaianController extends Controller
                 ]);
 
                 // Check if employee already has a "Diajukan" submission for this subindikator
-                if ($validated['status'] === 'Diajukan') {
+                // (Multiple concurrent submissions are allowed for Sertifikasi / Diklat Kepemimpinan)
+                if ($validated['status'] === 'Diajukan' && ! $isSertifikasi) {
                     $existingDiajukan = PengajuanPenilaian::where('pegawai_id', $validated['pegawai_id'])
                         ->where('subindikator_id', $validated['subindikator_id'])
                         ->where('status', 'Diajukan')
@@ -190,6 +217,22 @@ class PengajuanPenilaianController extends Controller
                             'message' => 'Validation failed',
                             'errors' => [
                                 'status' => ['Pengajuan sedang diproses untuk penilaian yang sama'],
+                            ],
+                        ], Response::HTTP_UNPROCESSABLE_ENTITY);
+                    }
+                }
+
+                if ($isSertifikasi && ! empty($validated['sertifikasi_id'])) {
+                    $duplicateSert = PengajuanPenilaian::where('pegawai_id', $validated['pegawai_id'])
+                        ->where('sertifikasi_id', $validated['sertifikasi_id'])
+                        ->whereIn('status', ['Diajukan', 'Diterima'])
+                        ->exists();
+                    if ($duplicateSert) {
+                        return response()->json([
+                            'success' => false,
+                            'message' => 'Validation failed',
+                            'errors' => [
+                                'sertifikasi_id' => ['Sertifikasi ini sudah diajukan atau sudah diterima'],
                             ],
                         ], Response::HTTP_UNPROCESSABLE_ENTITY);
                     }
@@ -288,7 +331,7 @@ class PengajuanPenilaianController extends Controller
             $subindikatorId = $validated['subindikator_id'] ?? $pengajuanPenilaian->subindikator_id;
             $status = $validated['status'] ?? $pengajuanPenilaian->status;
 
-            if ($status === 'Diajukan') {
+            if ($status === 'Diajukan' && ! $this->isSertifikasiSubindikator($subindikatorId)) {
                 $existingDiajukan = PengajuanPenilaian::where('pegawai_id', $pegawaiId)
                     ->where('subindikator_id', $subindikatorId)
                     ->where('status', 'Diajukan')
@@ -415,9 +458,21 @@ class PengajuanPenilaianController extends Controller
                 'status' => 'Diterima',
             ]));
 
+            // Automatically recalculate Diklat Kepemimpinan/Sertifikasi score when approved
+            $recalculatedScore = null;
+            if ($this->isSertifikasiSubindikator((string) $pengajuanPenilaian->subindikator_id)) {
+                $pegawai = $pengajuanPenilaian->pegawai;
+                $subindikator = $pengajuanPenilaian->subindikator;
+                if ($pegawai && $subindikator) {
+                    $recalculatedScore = (new \App\Services\PenilaianSyncService())
+                        ->recalculateDiklatKepemimpinanForPegawai($pegawai, $subindikator);
+                }
+            }
+
             return response()->json([
                 'success' => true,
                 'data' => $this->appendFileUrlsToItem($pengajuanPenilaian),
+                'recalculated_score' => $recalculatedScore,
                 'message' => 'Pengajuan penilaian approved successfully',
             ], Response::HTTP_OK);
         } catch (\Illuminate\Database\Eloquent\ModelNotFoundException $e) {
@@ -645,6 +700,23 @@ class PengajuanPenilaianController extends Controller
         $extensionPart = $extension !== '' ? ".{$extension}" : '';
 
         return "{$safeBaseName}{$extensionPart}";
+    }
+
+    /**
+     * Determine whether the subindikator allows multiple sertifikasi submissions.
+     */
+    private function isSertifikasiSubindikator(string $subindikatorId): bool
+    {
+        $subindikator = SubIndikator::find($subindikatorId);
+        if (! $subindikator) {
+            return false;
+        }
+        $nama = strtolower((string) ($subindikator->subindikator ?? $subindikator->nama ?? ''));
+
+        return str_contains($nama, 'diklat kepemimpinan')
+            || str_contains($nama, 'diklat keahlian')
+            || str_contains($nama, 'diklat penjenjangan')
+            || str_contains($nama, 'sertifikasi');
     }
 
     /**

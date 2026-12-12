@@ -3,15 +3,16 @@
 namespace App\Console\Commands;
 
 use App\Http\Controllers\StatistikController;
-use App\Models\Pegawai;
-use App\Models\PetaJabatan;
 use App\Models\JenisJabatan;
+use App\Models\Pegawai;
 use App\Models\Penilaian;
-use App\Services\TokenEncryptionService;
+use App\Models\PetaJabatan;
+use App\Services\PenilaianSyncService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 
 class SyncPegawai extends Command
 {
@@ -43,39 +44,41 @@ class SyncPegawai extends Command
         Log::info('Pegawai sync started');
 
         try {
-            $apiBaseUrl = rtrim(env('CMB_API_URL', 'https://cmb.tail91813a.ts.net/api'), '/');
-            $apiToken = env('CMB_API_TOKEN');
+            $apiBaseUrl = rtrim(env('OKK_API_BASE_URL', 'https://okk.dpd.go.id/apps-peta'), '/');
+            $apiToken = env('OKK_API_TOKEN');
             $this->apiToken = $apiToken;
 
             if (!$apiToken) {
-                $this->error('CMB_API_TOKEN not configured in .env');
-                Log::error('CMB_API_TOKEN not configured');
+                $this->error('OKK_API_TOKEN not configured in .env');
+                Log::error('OKK_API_TOKEN not configured');
                 return Command::FAILURE;
             }
 
-            $apiUrl = "{$apiBaseUrl}/pegawai";
+            $apiUrl = "{$apiBaseUrl}/api-peta/v1/master/pegawai";
 
             $this->info("API URL: {$apiUrl}");
             Log::info("Fetching from API: {$apiUrl}");
 
-            // Fetch all pages
+            // Fetch all pages (without q parameter to retrieve all pegawai)
             $allData = [];
             $currentPage = 1;
             $lastPage = 1;
+            $limit = 100;
 
             do {
                 $this->info("Fetching page {$currentPage}...");
                 Log::info("Fetching page {$currentPage}");
-                $response = Http::withHeaders(array_merge(
-                    $this->buildHeaders(),
-                    ['Accept' => 'application/json']
-                ))
+                $response = Http::withHeaders([
+                    'x-api-token' => $apiToken,
+                    'Accept' => 'application/json',
+                ])
+                    ->withOptions(['verify' => false])
                     ->timeout(180)
                     ->get($apiUrl, [
-                        'include_avatar' => 'true',
-                        'per_page' => 100,
                         'page' => $currentPage,
-                        'include_riwayat_pendidikan' => 'true',
+                        'limit' => $limit,
+                        'include' => 'all',
+                        'include_raw' => 'true',
                     ]);
                 /** @var \Illuminate\Http\Client\Response $response */
                 if (!$response->successful()) {
@@ -105,7 +108,9 @@ class SyncPegawai extends Command
 
                 $allData = array_merge($allData, $data['data']);
 
-                $lastPage = $data['meta']['last_page'] ?? 1;
+                $total = (int) ($data['total'] ?? 0);
+                $respLimit = (int) ($data['limit'] ?? $limit);
+                $lastPage = $respLimit > 0 ? max(1, (int) ceil($total / $respLimit)) : 1;
                 $currentPage++;
             } while ($currentPage <= $lastPage);
 
@@ -130,22 +135,6 @@ class SyncPegawai extends Command
         }
     }
 
-    private function buildHeaders(): array
-    {
-        $headers = [];
-
-        if (!empty($this->apiToken)) {
-            $encryptedToken = TokenEncryptionService::encryptTokenForHeader(
-                $this->apiToken,
-                ['salt' => $this->apiToken]
-            );
-            $headers['X-Api-Token'] = $encryptedToken;
-            $headers['origin'] = config('app.url', 'http://localhost');
-        }
-
-        return $headers;
-    }
-
     /**
      * Sync data to database
      */
@@ -154,10 +143,21 @@ class SyncPegawai extends Command
         $this->info('Starting database sync...');
         Log::info('Starting database sync', ['total_records' => count($data)]);
 
-        // Pre-fetch jenis_jabatan mapping for performance
+        // Pre-fetch jenis_jabatan, peta_jabatan, and existing pegawai mappings for performance
         $jenisJabatanMap = JenisJabatan::pluck('id', 'name')->toArray();
+        $existingPegawaiByNip = Pegawai::all()->keyBy('nip');
+        $petaJabatanList = PetaJabatan::select(['id', 'nama_jabatan', 'unit_kerja'])->get();
+        $petaJabatanMap = [];
+        foreach ($petaJabatanList as $pj) {
+            $jabKey = mb_strtolower(trim((string) $pj->nama_jabatan));
+            $unitKey = mb_strtolower(trim((string) $pj->unit_kerja));
+            $petaJabatanMap["{$jabKey}|{$unitKey}"] = $pj->id;
+            if (! isset($petaJabatanMap["{$jabKey}|"])) {
+                $petaJabatanMap["{$jabKey}|"] = $pj->id;
+            }
+        }
 
-        DB::transaction(function () use ($data, $jenisJabatanMap) {
+        DB::transaction(function () use ($data, $jenisJabatanMap, $existingPegawaiByNip, $petaJabatanMap) {
             $synced = 0;
             $updated = 0;
             $inserted = 0;
@@ -166,20 +166,19 @@ class SyncPegawai extends Command
 
             foreach ($data as $index => $item) {
                 try {
-                    if (!isset($item['id'])) {
-                        $this->warn("Record #{$index} missing 'id' field, skipping");
-                        Log::warning("Record missing id", ['index' => $index, 'nip' => $item['nip'] ?? 'unknown']);
+                    $nip = trim((string) ($item['nip'] ?? ''));
+                    if ($nip === '') {
+                        $this->warn("Record #{$index} missing 'nip' field, skipping");
+                        Log::warning("Record missing nip", ['index' => $index]);
                         $errors++;
                         continue;
                     }
 
-                    $pegawaiId = $item['id'];
-                    $pegawai = Pegawai::where('pegawai_id', $pegawaiId)->first();
+                    $pegawai = $existingPegawaiByNip->get($nip);
                     $exists = (bool) $pegawai;
 
-                    // If remote status is INACTIVE, remove local penilaian and pegawai record
-                    $status = strtoupper($item['status'] ?? '');
-                    if ($status === 'INACTIVE') {
+                    // If remote is_active is explicitly false, remove local penilaian and pegawai record
+                    if (array_key_exists('is_active', $item) && $item['is_active'] === false) {
                         if ($pegawai) {
                             try {
                                 Penilaian::where('pegawai_id', $pegawai->id)->delete();
@@ -189,67 +188,94 @@ class SyncPegawai extends Command
                                     $this->info("  Deleted {$deleted} inactive records so far...");
                                 }
                             } catch (\Exception $e) {
-                                Log::error('Error deleting inactive pegawai', ['pegawai_id' => $pegawaiId, 'error' => $e->getMessage()]);
+                                Log::error('Error deleting inactive pegawai', ['nip' => $nip, 'error' => $e->getMessage()]);
                                 $errors++;
                             }
                         }
 
-                        // Skip further processing for this record
                         $synced++;
                         continue;
                     }
 
-                    // Try to resolve peta_jabatan_id by matching jabatan and unit
+                    $extracted = PenilaianSyncService::extractMasterPegawaiData($item);
+                    $profileJson = $extracted['json'] ?? [];
+
+                    // Resolve peta_jabatan_id by matching jabatan and unit
+                    $jabatanName = $item['jabatan_nama'] ?? ($profileJson['jabatanNama'] ?? null);
+                    $unitName = $item['unor_nama'] ?? ($profileJson['unorNama'] ?? null);
                     $petaJabatanId = null;
-                    try {
-                        $jabatanName = $item['jabatan_name'] ?? null;
-                        $unitName = $item['unit_organisasi_name'] ?? null;
-
-                        if ($jabatanName) {
-                            // perform case-insensitive matching using lower() to support multiple DBs
-                            $q = PetaJabatan::query()->whereRaw('lower(nama_jabatan) = ?', [strtolower($jabatanName)]);
-                            if ($unitName) {
-                                $q->whereRaw('lower(unit_kerja) = ?', [strtolower($unitName)]);
-                            }
-
-                            $found = $q->first();
-                            if ($found) {
-                                $petaJabatanId = $found->id;
-                            }
-                        }
-                    } catch (\Exception $e) {
-                        Log::warning('Error resolving peta_jabatan_id: ' . $e->getMessage(), ['nip' => $item['nip'] ?? null]);
+                    if ($jabatanName) {
+                        $jabKey = mb_strtolower(trim((string) $jabatanName));
+                        $unitKey = mb_strtolower(trim((string) $unitName));
+                        $petaJabatanId = $petaJabatanMap["{$jabKey}|{$unitKey}"]
+                            ?? $petaJabatanMap["{$jabKey}|"]
+                            ?? null;
                     }
 
                     // Resolve jenis_jabatan_id based on eselonLevel and jabatan_name patterns
-                    $jenisJabatanId = $this->resolveJenisJabatanId($item, $jenisJabatanMap);
+                    $jenisJabatanId = $this->resolveJenisJabatanId([
+                        'json' => $profileJson,
+                        'jabatan_name' => $jabatanName,
+                        'jenis_jabatan' => $item['jenis_jabatan'] ?? ($profileJson['jenisJabatan'] ?? null),
+                    ], $jenisJabatanMap);
+
+                    $emailGov = trim((string) ($item['email_gov'] ?? ($profileJson['emailGov'] ?? '')));
+                    $emailPersonal = trim((string) ($item['email'] ?? ($profileJson['email'] ?? '')));
+                    $resolvedEmail = $emailGov !== '' ? $emailGov : ($emailPersonal !== '' ? $emailPersonal : null);
+
+                    $resolvedName = trim((string) ($item['nama_gelar'] ?? ''));
+                    if ($resolvedName === '') {
+                        $resolvedName = trim((string) ($item['nama'] ?? ''));
+                    }
+
+                    // Preserve existing NUSA seminar/kegiatan_pegawai records when merging kursus
+                    $existingKomp = ($pegawai && is_array($pegawai->riwayat_pengembangan_kompetensi))
+                        ? $pegawai->riwayat_pengembangan_kompetensi
+                        : [];
+                    $nusaOnlyKomp = array_values(array_filter($existingKomp, static function ($rec) {
+                        if (! is_array($rec)) {
+                            return false;
+                        }
+                        $path = $rec['path'] ?? null;
+
+                        return is_array($path) && (isset($path['seminar']) || isset($path['kegiatan_pegawai']));
+                    }));
+                    $mergedKomp = $this->mergeUniqueKompetensi($extracted['kursus'], $nusaOnlyKomp);
 
                     $pegawaiData = [
-                        'pegawai_id' => $pegawaiId,
-                        'nip' => $item['nip'],
-                        'name' => $item['name'],
-                        'email' => $item['json'] && isset($item['json']['emailGov']) ? $item['json']['emailGov'] : ($item['email'] ?? null),
-                        'unit_organisasi_name' => $item['unit_organisasi_name'] ?? null,
-                        'jabatan_name' => $item['jabatan_name'] ?? null,
-                        'jenis_jabatan' => $item['jenis_jabatan'] ?? null,
+                        'pegawai_id' => $pegawai?->pegawai_id ?? ($profileJson['id'] ?? (string) Str::uuid()),
+                        'nip' => $nip,
+                        'name' => $resolvedName,
+                        'email' => $resolvedEmail,
+                        'unit_organisasi_name' => $unitName,
+                        'jabatan_name' => $jabatanName,
+                        'jenis_jabatan' => $item['jenis_jabatan'] ?? ($profileJson['jenisJabatan'] ?? null),
                         'jenis_jabatan_id' => $jenisJabatanId,
                         'peta_jabatan_id' => $petaJabatanId,
-                        'golongan' => $item['golongan'] ?? null,
-                        'role' => $item['role'] ?? ($item['json']['role'] ?? ($item['json']['statusPegawai'] ?? null)),
-                        'json' => $item['json'] ?? [],
+                        'golongan' => $item['gol_akhir'] ?? ($profileJson['golRuangAkhir'] ?? null),
+                        'role' => $item['status_pegawai'] ?? ($profileJson['statusPegawai'] ?? ($pegawai?->role)),
+                        'json' => $profileJson,
                         'avatar' => $item['avatar'] ?? null,
-                        'riwayat_pendidikan' => $item['riwayat_pendidikan'] ?? null,
+                        'riwayat_pendidikan' => $extracted['riwayat_pendidikan'],
+                        'riwayat_skp' => $extracted['riwayat_skp'],
+                        'riwayat_hukdis' => $extracted['riwayat_hukdis'],
+                        'riwayat_jabatan' => $extracted['riwayat_jabatan'],
+                        'riwayat_diklat' => $extracted['riwayat_diklat'],
+                        'riwayat_sertifikasi' => $extracted['riwayat_sertifikasi'],
+                        'riwayat_pengembangan_kompetensi' => $mergedKomp,
                     ];
 
                     if ($exists) {
-                        Pegawai::where('pegawai_id', $pegawaiId)->update($pegawaiData);
+                        $pegawai->fill($pegawaiData);
+                        $pegawai->save();
                         $updated++;
 
                         if (($updated % 50) == 0) {
                             $this->info("  Updated {$updated} records so far...");
                         }
                     } else {
-                        Pegawai::create($pegawaiData);
+                        $created = Pegawai::create($pegawaiData);
+                        $existingPegawaiByNip->put($nip, $created);
                         $inserted++;
 
                         if (($inserted % 50) == 0) {
@@ -263,7 +289,6 @@ class SyncPegawai extends Command
                     $this->error("Error syncing record #{$index}: " . $e->getMessage());
                     Log::error("Error syncing pegawai record", [
                         'index' => $index,
-                        'pegawai_id' => $item['id'] ?? 'unknown',
                         'nip' => $item['nip'] ?? 'unknown',
                         'error' => $e->getMessage(),
                     ]);
@@ -279,6 +304,36 @@ class SyncPegawai extends Command
                 'errors' => $errors,
             ]);
         });
+    }
+
+    /**
+     * Merge kursus records from apps-peta with existing NUSA seminar/kegiatan_pegawai records.
+     */
+    private function mergeUniqueKompetensi(array $primary, array $secondary): array
+    {
+        $merged = [];
+        $seen = [];
+
+        foreach ([$primary, $secondary] as $list) {
+            foreach ($list as $rec) {
+                if (! is_array($rec)) {
+                    continue;
+                }
+                $noSert = trim((string) ($rec['noSertipikat'] ?? ''));
+                $id = trim((string) ($rec['id'] ?? ''));
+                $key = $noSert !== '' && $noSert !== '-'
+                    ? 'sert:' . mb_strtolower($noSert)
+                    : ($id !== '' ? 'id:' . mb_strtolower($id) : 'hash:' . md5(json_encode($rec)));
+
+                if (isset($seen[$key])) {
+                    continue;
+                }
+                $seen[$key] = true;
+                $merged[] = $rec;
+            }
+        }
+
+        return $merged;
     }
 
     /**
@@ -332,7 +387,7 @@ class SyncPegawai extends Command
         }
 
         // Map based on jenis_jabatan field
-        if ($jenisJabatan === 'pelaksana') {
+        if ($jenisJabatan === 'pelaksana' || $jenisJabatan === 'fungsional_umum') {
             return $jenisJabatanMap['Jabatan Pelaksana'] ?? null;
         }
 

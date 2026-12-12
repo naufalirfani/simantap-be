@@ -155,4 +155,69 @@ class PenilaianSyncServiceTest extends TestCase
             'kegiatan' => ['jam_mulai' => null, 'jam_selesai' => null],
         ]));
     }
+
+    public function test_extract_master_pegawai_data_and_jenis_diklat_mapping(): void
+    {
+        $sampleMaster = [
+            'nip' => '198210112007122001',
+            'raw_json' => [
+                'data' => [
+                    'data' => [
+                        'nipBaru' => '198210112007122001',
+                        'tkPendidikanTerakhir' => 'S-1/Sarjana',
+                    ],
+                ],
+            ],
+            'riwayat' => [
+                'skp' => [
+                    ['raw_json' => ['tahun' => '2024', 'kuadranKinerja' => 'BAIK']],
+                ],
+                'hukdis' => [
+                    'data_hukdis_json' => json_encode(['code' => 200, 'data' => ['code' => 1, 'data' => null]]),
+                ],
+                'jabatan' => [
+                    ['raw_json' => ['id' => 'jab-1', 'jenisJabatan' => '2']],
+                ],
+                'pendidikan' => [
+                    ['raw_json' => ['id' => 'pend-1', 'pendidikanNama' => 'S-1 EKONOMI']],
+                ],
+                'pelatihan' => [
+                    [
+                        'kategori' => 'diklat',
+                        'raw_json' => ['id' => 'd-1', 'nomor' => '001/PKP/2022', 'latihanStrukturalNama' => 'PKP'],
+                    ],
+                    [
+                        'kategori' => 'kursus',
+                        'raw_json' => ['id' => 'k-1', 'jenisDiklatId' => '3', 'jenisKursusSertifikat' => 'DIKLAT TEKNIS'],
+                    ],
+                    [
+                        'kategori' => 'kursus',
+                        'raw_json' => ['id' => 'k-2', 'jenisDiklatId' => '', 'jenisKursusSertifikat' => 'SEMINAR/WORKSHOP/SEJENISNYA'],
+                    ],
+                    [
+                        'kategori' => 'kursus',
+                        'raw_json' => ['id' => 'k-3', 'jenisDiklatId' => '2', 'jenisKursusSertifikat' => 'Sertifikat Unknown', 'namaKursus' => 'Pelatihan Fungsional'],
+                    ],
+                ],
+                'sertifikasi' => [
+                    ['raw_json' => ['id' => 's-1', 'noSertifikat' => 'SERT-01', 'namaSertifikasi' => 'Uji Kompetensi']],
+                ],
+            ],
+        ];
+
+        $extracted = PenilaianSyncService::extractMasterPegawaiData($sampleMaster);
+
+        $this->assertEquals('S-1/Sarjana', $extracted['json']['tkPendidikanTerakhir']);
+        $this->assertCount(1, $extracted['riwayat_skp']);
+        $this->assertSame([], $extracted['riwayat_hukdis']);
+        $this->assertCount(1, $extracted['riwayat_jabatan']);
+        $this->assertCount(1, $extracted['riwayat_pendidikan']);
+        // k-3 (jenisDiklatId=2) should be routed to riwayat_diklat, not kursus
+        $this->assertCount(2, $extracted['riwayat_diklat']);
+        $this->assertCount(1, $extracted['riwayat_sertifikasi']);
+        $this->assertCount(2, $extracted['kursus']);
+        $this->assertEquals('Diklat Teknis', $extracted['kursus'][0]['jenisDiklat']);
+        $this->assertEquals('Seminar/Workshop/Sejenisnya', $extracted['kursus'][1]['jenisDiklat']);
+        $this->assertTrue(PenilaianSyncService::isDiklatFungsionalRecord($extracted['riwayat_diklat'][1]));
+    }
 }

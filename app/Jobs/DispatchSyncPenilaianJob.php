@@ -61,7 +61,7 @@ class DispatchSyncPenilaianJob implements ShouldQueue
             DB::table('penilaian_sync_sessions')->where('id', $latest->id)->update([
                 'total_nips'          => count($nips),
                 'total_batches'       => count($chunks),
-                'total_api_calls'     => count($nips) * 6,
+                'total_api_calls'     => count($nips),
                 'completed_api_calls' => 0,
                 'last_api_name'       => null,
                 'updated_at'          => now(),

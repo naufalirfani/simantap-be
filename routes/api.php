@@ -14,6 +14,7 @@ use App\Http\Controllers\PengembanganStatistikController;
 use App\Http\Controllers\PenilaianController;
 use App\Http\Controllers\PenilaianLogController;
 use App\Http\Controllers\PetaJabatanController;
+use App\Http\Controllers\RencanaSuksesiController;
 use App\Http\Controllers\RiwayatAsesmenController;
 use App\Http\Controllers\SettingBobot360Controller;
 use App\Http\Controllers\StandarKompetensiMskController;
@@ -83,6 +84,16 @@ Route::middleware(['log.api.requests', 'verify.api.token', 'whitelist.ip'])->gro
     Route::get('suksesor/{peta_jabatan_id}', [SuksesorController::class, 'show']);
     Route::post('suksesor', [SuksesorController::class, 'store']);
     Route::delete('suksesor/{peta_jabatan_id}', [SuksesorController::class, 'destroy']);
+
+    // Rencana Suksesi & Penempatan Talenta Pipeline Routes
+    Route::get('rencana-suksesi/counts', [RencanaSuksesiController::class, 'counts']);
+    Route::get('rencana-suksesi', [RencanaSuksesiController::class, 'index']);
+    Route::post('rencana-suksesi', [RencanaSuksesiController::class, 'store']);
+    Route::post('rencana-suksesi/{id}/forward', [RencanaSuksesiController::class, 'forwardToApproval']);
+    Route::post('rencana-suksesi/{id}/approve', [RencanaSuksesiController::class, 'approve']);
+    Route::post('rencana-suksesi/{id}/reject', [RencanaSuksesiController::class, 'reject']);
+    Route::post('rencana-suksesi/{id}/tetapkan', [RencanaSuksesiController::class, 'tetapkan']);
+    Route::delete('rencana-suksesi/{id}', [RencanaSuksesiController::class, 'destroy']);
 
     // Statistik Routes
     Route::get('statistik', [StatistikController::class, 'index']);

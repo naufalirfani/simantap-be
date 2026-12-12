@@ -84,10 +84,11 @@ class SyncPetaJabatan extends Command
 
         try {
             /** @var \Illuminate\Http\Client\Response $response */
-            $response = Http::post("{$apiUrl}/api/auth/login", [
-                'email' => $email,
-                'password' => $password,
-            ]);
+            $response = Http::withoutVerifying()
+                ->post("{$apiUrl}/api/auth/login", [
+                    'email' => $email,
+                    'password' => $password,
+                ]);
 
             if ($response->successful() && $response->json('ok')) {
                 return $response->json();
@@ -121,7 +122,8 @@ class SyncPetaJabatan extends Command
         try {
             $this->info('Using Authorization: Bearer ' . substr($accessToken,0,6) . '...' );
             /** @var \Illuminate\Http\Client\Response $response */
-            $response = Http::withToken($accessToken)
+            $response = Http::withoutVerifying()
+                ->withToken($accessToken)
                 ->withHeaders(['Accept' => 'application/json'])
                 ->timeout(15)
                 ->get("{$apiUrl}/api/peta-jabatan");

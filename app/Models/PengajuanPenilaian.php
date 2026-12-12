@@ -16,6 +16,8 @@ class PengajuanPenilaian extends Model
         'pegawai_id',
         'subindikator_id',
         'instrumen_id',
+        'sertifikasi_id',
+        'sertifikasi_data',
         'bukti_dukung',
         'original_filename',
         'file_size',
@@ -30,6 +32,7 @@ class PengajuanPenilaian extends Model
     ];
 
     protected $casts = [
+        'sertifikasi_data' => 'array',
         'tanggal_sk' => 'date',
         'masa_berlaku_mulai' => 'date',
         'masa_berlaku_selesai' => 'date',

@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\Instrumen;
 use App\Models\Pegawai;
+use App\Models\PengajuanPenilaian;
 use App\Models\Penilaian;
 use App\Models\RiwayatAsesmen;
 use App\Models\StandarKompetensiMsk;
@@ -14,6 +15,295 @@ use Illuminate\Support\Facades\Log;
 
 class PenilaianSyncService
 {
+    public const JENIS_DIKLAT_MAP = [
+        2  => 'Diklat Fungsional',
+        3  => 'Diklat Teknis',
+        4  => 'Workshop',
+        5  => 'Pelatihan Manajerial',
+        6  => 'Pelatihan Sosial Kultural',
+        7  => 'Sosialisasi',
+        8  => 'Bimbingan Teknis',
+        9  => 'Seminar',
+        10 => 'Magang',
+        11 => 'Kursus',
+        12 => 'Penataran',
+        13 => 'Pengembangan Kompetensi Dalam Bentuk Pelatihan klasikal lainnya',
+        14 => 'Coaching',
+        15 => 'Mentoring',
+        16 => 'E-Learning',
+        17 => 'Pelatihan Jarak Jauh',
+        18 => 'Detasering (Secondment)',
+        19 => 'Pembelajaran Alam Terbuka (Outbond)',
+        20 => 'Patok Banding (Benchmarking)',
+        21 => 'Pertukaran Antara PNS Dengan Pegawai Swasta/Badan Usaha Milik Negara/ Badan Usaha Milik Daerah',
+        22 => 'Belajar Mandiri (Self Development)',
+        23 => 'Komunitas Belajar (Community Of Practices)',
+        24 => 'Bimbingan Di Tempat Kerja',
+        25 => 'Pengembangan Kompetensi Dalam Bentuk Pelatihan Nonklasikal Lainnya',
+        26 => 'Pelatihan Dasar',
+    ];
+
+    /**
+     * In-memory per-request cache of master pegawai data fetched from apps-peta API, keyed by NIP.
+     *
+     * @var array<string, array|null>
+     */
+    private array $masterPegawaiCache = [];
+
+    /**
+     * Resolve jenisDiklat label from jenisDiklatId or fallback to Camel/Title-cased jenisKursusSertifikat.
+     */
+    public static function resolveJenisDiklat(array $record): string
+    {
+        $rawId = $record['jenisDiklatId'] ?? null;
+        if ($rawId !== null && trim((string) $rawId) !== '' && is_numeric($rawId)) {
+            $id = (int) $rawId;
+            if (isset(self::JENIS_DIKLAT_MAP[$id])) {
+                return self::JENIS_DIKLAT_MAP[$id];
+            }
+        }
+
+        $fallback = trim((string) ($record['jenisKursusSertifikat'] ?? $record['jenisKursusNama'] ?? ''));
+        if ($fallback === '') {
+            return '';
+        }
+
+        return ucwords(mb_strtolower($fallback), " \t\r\n\f\v/-");
+    }
+
+    /**
+     * Extract all normalized profile & riwayat arrays from a single master pegawai item
+     * returned by {OKK_API_BASE_URL}/api-peta/v1/master/pegawai.
+     */
+    public static function extractMasterPegawaiData(array $item): array
+    {
+        $extractRawList = static function ($entries): array {
+            if (! is_array($entries)) {
+                return [];
+            }
+            $result = [];
+            foreach ($entries as $entry) {
+                if (! is_array($entry)) {
+                    continue;
+                }
+                $raw = $entry['raw_json'] ?? null;
+                if (is_string($raw)) {
+                    $raw = json_decode($raw, true);
+                }
+                if (is_array($raw) && ! empty($raw)) {
+                    $result[] = $raw;
+                }
+            }
+
+            return $result;
+        };
+
+        // 1. pegawai.json from raw_json.data.data
+        $profileJson = data_get($item, 'raw_json.data.data');
+        if (is_string($profileJson)) {
+            $profileJson = json_decode($profileJson, true);
+        }
+
+        // 2. riwayat_skp
+        $skp = $extractRawList(data_get($item, 'riwayat.skp', []));
+
+        // 3. riwayat_hukdis from riwayat.hukdis.data_hukdis_json
+        $hukdisRaw = data_get($item, 'riwayat.hukdis.data_hukdis_json');
+        if (is_string($hukdisRaw)) {
+            $hukdisDecoded = json_decode($hukdisRaw, true);
+        } elseif (is_array($hukdisRaw)) {
+            $hukdisDecoded = $hukdisRaw;
+        } else {
+            $hukdisDecoded = null;
+        }
+        $hukdisData = is_array($hukdisDecoded) ? data_get($hukdisDecoded, 'data.data') : null;
+        $hukdis = is_array($hukdisData) ? $hukdisData : [];
+
+        // 4. riwayat_jabatan
+        $jabatan = $extractRawList(data_get($item, 'riwayat.jabatan', []));
+
+        // 5 & 6. pelatihan -> kategori 'kursus' vs 'diklat'
+        $pelatihanEntries = data_get($item, 'riwayat.pelatihan', []);
+        $kursus = [];
+        $diklat = [];
+        $seenDiklatNomor = [];
+
+        if (is_array($pelatihanEntries)) {
+            foreach ($pelatihanEntries as $entry) {
+                if (! is_array($entry)) {
+                    continue;
+                }
+                $kategori = strtolower(trim((string) ($entry['kategori'] ?? '')));
+                $raw = $entry['raw_json'] ?? null;
+                if (is_string($raw)) {
+                    $raw = json_decode($raw, true);
+                }
+                if (! is_array($raw) || empty($raw)) {
+                    continue;
+                }
+
+                if ($kategori === 'kursus') {
+                    $raw['jenisDiklat'] = self::resolveJenisDiklat($raw);
+                    if (self::isDiklatFungsionalRecord($raw)) {
+                        $diklat[] = $raw;
+                    } else {
+                        $kursus[] = $raw;
+                    }
+                } elseif ($kategori === 'diklat') {
+                    $nomor = trim((string) ($raw['nomor'] ?? ''));
+                    if ($nomor !== '') {
+                        if (isset($seenDiklatNomor[$nomor])) {
+                            continue;
+                        }
+                        $seenDiklatNomor[$nomor] = true;
+                    }
+                    $diklat[] = $raw;
+                }
+            }
+        }
+
+        // 7. riwayat_sertifikasi (deduplicated by noSertifikat)
+        $sertifikasiRaw = $extractRawList(data_get($item, 'riwayat.sertifikasi', []));
+        $sertifikasi = [];
+        $seenNoSert = [];
+        foreach ($sertifikasiRaw as $raw) {
+            $noSert = trim((string) ($raw['noSertifikat'] ?? ''));
+            if ($noSert !== '') {
+                if (isset($seenNoSert[$noSert])) {
+                    continue;
+                }
+                $seenNoSert[$noSert] = true;
+            }
+            $sertifikasi[] = $raw;
+        }
+
+        // 8. riwayat_pendidikan
+        $pendidikan = $extractRawList(data_get($item, 'riwayat.pendidikan', []));
+
+        return [
+            'json' => is_array($profileJson) ? $profileJson : null,
+            'riwayat_skp' => $skp,
+            'riwayat_hukdis' => $hukdis,
+            'riwayat_jabatan' => $jabatan,
+            'kursus' => $kursus,
+            'riwayat_diklat' => $diklat,
+            'riwayat_sertifikasi' => $sertifikasi,
+            'riwayat_pendidikan' => $pendidikan,
+        ];
+    }
+
+    /**
+     * Fetch master pegawai data (including raw_json & all riwayat) from apps-peta API for a single NIP.
+     * Persists json, riwayat_skp, riwayat_hukdis, riwayat_jabatan, riwayat_diklat,
+     * riwayat_sertifikasi, and riwayat_pendidikan onto Pegawai as DB cache.
+     */
+    public function fetchMasterPegawaiFromOkk(string $nip, Pegawai $pegawai, bool $forceRefresh = false): ?array
+    {
+        if (! $forceRefresh && array_key_exists($nip, $this->masterPegawaiCache)) {
+            return $this->masterPegawaiCache[$nip];
+        }
+
+        $baseUrl = rtrim(env('OKK_API_BASE_URL', 'https://okk.dpd.go.id/apps-peta'), '/');
+        $token = env('OKK_API_TOKEN', '');
+
+        try {
+            $response = Http::withHeaders([
+                'x-api-token' => $token,
+                'Accept' => 'application/json',
+            ])->withOptions([
+                'verify' => false,
+            ])->timeout(30)->get("{$baseUrl}/api-peta/v1/master/pegawai", [
+                'q' => $nip,
+                'include' => 'all',
+                'include_raw' => 'true',
+            ]);
+
+            if (! $response->successful()) {
+                Log::warning("Master Pegawai OKK API non-success for NIP {$nip}", ['status' => $response->status()]);
+                $this->masterPegawaiCache[$nip] = null;
+
+                return null;
+            }
+
+            $body = $response->json();
+            $items = data_get($body, 'data');
+
+            if (! is_array($items) || empty($items)) {
+                Log::warning("Master Pegawai OKK API: empty data for NIP {$nip}");
+                $this->masterPegawaiCache[$nip] = null;
+
+                return null;
+            }
+
+            // Pick exact NIP match if multiple returned, otherwise first item
+            $matchedItem = null;
+            foreach ($items as $candidate) {
+                if (is_array($candidate) && trim((string) ($candidate['nip'] ?? '')) === $nip) {
+                    $matchedItem = $candidate;
+                    break;
+                }
+            }
+            if ($matchedItem === null) {
+                $matchedItem = is_array($items[0]) ? $items[0] : null;
+            }
+
+            if ($matchedItem === null) {
+                $this->masterPegawaiCache[$nip] = null;
+
+                return null;
+            }
+
+            $extracted = self::extractMasterPegawaiData($matchedItem);
+
+            // Persist DB caches on pegawai
+            $dirty = false;
+            if (! empty($extracted['json'])) {
+                $pegawai->json = $extracted['json'];
+                $dirty = true;
+            }
+            if (! empty($extracted['riwayat_skp'])) {
+                $pegawai->riwayat_skp = $extracted['riwayat_skp'];
+                $dirty = true;
+            }
+            $pegawai->riwayat_hukdis = $extracted['riwayat_hukdis'];
+            $dirty = true;
+            if (! empty($extracted['riwayat_jabatan'])) {
+                $pegawai->riwayat_jabatan = $extracted['riwayat_jabatan'];
+                $dirty = true;
+            }
+            if (! empty($extracted['riwayat_diklat'])) {
+                $existingDiklat = is_array($pegawai->riwayat_diklat) ? $pegawai->riwayat_diklat : [];
+                $mergedDiklat = $this->mergeRiwayatPengembanganKompetensiRecords($existingDiklat, $extracted['riwayat_diklat']);
+                if (! empty($mergedDiklat)) {
+                    $pegawai->riwayat_diklat = $mergedDiklat;
+                    $extracted['riwayat_diklat'] = $mergedDiklat;
+                }
+            }
+            if (! empty($extracted['riwayat_sertifikasi'])) {
+                $pegawai->riwayat_sertifikasi = $extracted['riwayat_sertifikasi'];
+                $dirty = true;
+            }
+            if (! empty($extracted['riwayat_pendidikan'])) {
+                $pegawai->riwayat_pendidikan = $extracted['riwayat_pendidikan'];
+                $dirty = true;
+            }
+
+            if ($dirty) {
+                $pegawai->saveQuietly();
+            }
+
+            $this->masterPegawaiCache[$nip] = $extracted;
+
+            return $extracted;
+        } catch (\Exception $e) {
+            Log::error("Master Pegawai OKK API error for NIP {$nip}: ".$e->getMessage());
+            $this->masterPegawaiCache[$nip] = null;
+
+            return null;
+        } finally {
+            $this->recordApiHitProgress('Master Pegawai OKK API', $nip);
+        }
+    }
     // ─────────────────────────────────────────────────────────────
     // String helpers
     // ─────────────────────────────────────────────────────────────
@@ -176,9 +466,6 @@ class PenilaianSyncService
      */
     public function fetchKuadranKinerjaSKP(string $nip, Pegawai $pegawai): ?string
     {
-        $baseUrl = rtrim(env('OKK_API_BASE_URL', 'https://okk.dpd.go.id/dpd-portal/openapi/talenta/rw'), '/');
-        $token = env('OKK_API_TOKEN', '');
-
         $resolveKuadran = static function (?array $records): ?string {
             if (empty($records)) {
                 return null;
@@ -189,48 +476,17 @@ class PenilaianSyncService
             return ! empty($latest['kuadranKinerja']) ? (string) $latest['kuadranKinerja'] : null;
         };
 
-        try {
-            $response = Http::withHeaders([
-                'app-token' => $token,
-                'Content-Type' => 'application/json',
-            ])->timeout(30)->get("{$baseUrl}/rw-skp22/{$nip}");
+        $master = $this->fetchMasterPegawaiFromOkk($nip, $pegawai);
+        $records = ($master !== null && ! empty($master['riwayat_skp']))
+            ? $master['riwayat_skp']
+            : (is_array($pegawai->riwayat_skp) ? $pegawai->riwayat_skp : []);
 
-            if (! $response->successful()) {
-                Log::warning("SKP API non-success for NIP {$nip}", ['status' => $response->status()]);
-
-                return $resolveKuadran(is_array($pegawai->riwayat_skp) ? $pegawai->riwayat_skp : null);
-            }
-
-            $body = $response->json();
-            $records = data_get($body, 'data.data') ?? [];
-
-            if (! is_array($records)) {
-                Log::warning("SKP API: unexpected payload for NIP {$nip}", ['body' => $body]);
-
-                return $resolveKuadran(is_array($pegawai->riwayat_skp) ? $pegawai->riwayat_skp : null);
-            }
-
-            if (! empty($records)) {
-                // Persist to DB cache
-                $pegawai->riwayat_skp = $records;
-                $pegawai->saveQuietly();
-            } else {
-                $records = is_array($pegawai->riwayat_skp) ? $pegawai->riwayat_skp : [];
-            }
-
-            $kuadran = $resolveKuadran($records);
-            if ($kuadran === null) {
-                Log::warning("SKP API: kuadranKinerja not found for NIP {$nip}", ['body' => $body]);
-            }
-
-            return $kuadran;
-        } catch (\Exception $e) {
-            Log::error("SKP API error for NIP {$nip}: ".$e->getMessage());
-
-            return $resolveKuadran(is_array($pegawai->riwayat_skp) ? $pegawai->riwayat_skp : null);
-        } finally {
-            $this->recordApiHitProgress('SKP API', $nip);
+        $kuadran = $resolveKuadran($records);
+        if ($kuadran === null) {
+            Log::warning("SKP API: kuadranKinerja not found for NIP {$nip}");
         }
+
+        return $kuadran;
     }
 
     /**
@@ -302,34 +558,19 @@ class PenilaianSyncService
      *
      * Returns the raw array of hukuman records, or null on failure.
      */
-    public function fetchHukumanDisiplin(string $nip): ?array
+    public function fetchHukumanDisiplin(string $nip, ?Pegawai $pegawai = null): ?array
     {
-        $baseUrl = rtrim(env('OKK_API_BASE_URL', 'https://okk.dpd.go.id/dpd-portal/openapi/talenta/rw'), '/');
-        $token = env('OKK_API_TOKEN', '');
-
-        try {
-            $response = Http::withHeaders([
-                'app-token' => $token,
-                'Content-Type' => 'application/json',
-            ])->timeout(30)->get("{$baseUrl}/rw-hukdis/{$nip}");
-
-            if (! $response->successful()) {
-                Log::warning("HukDis API non-success for NIP {$nip}", ['status' => $response->status()]);
-
-                return null;
+        $targetPegawai = $pegawai ?? Pegawai::where('nip', $nip)->first();
+        if ($targetPegawai) {
+            $master = $this->fetchMasterPegawaiFromOkk($nip, $targetPegawai);
+            if ($master !== null) {
+                return $master['riwayat_hukdis'];
             }
 
-            $body = $response->json();
-            $records = data_get($body, 'data.data') ?? [];
-
-            return is_array($records) ? $records : [];
-        } catch (\Exception $e) {
-            Log::error("HukDis API error for NIP {$nip}: ".$e->getMessage());
-
-            return null;
-        } finally {
-            $this->recordApiHitProgress('Hukuman Disiplin API', $nip);
+            return is_array($targetPegawai->riwayat_hukdis) ? $targetPegawai->riwayat_hukdis : null;
         }
+
+        return null;
     }
 
     /**
@@ -465,46 +706,12 @@ class PenilaianSyncService
      */
     public function fetchRiwayatJabatan(string $nip, Pegawai $pegawai): ?array
     {
-        $baseUrl = rtrim(env('OKK_API_BASE_URL', 'https://okk.dpd.go.id/dpd-portal/openapi/talenta/rw'), '/');
-        $token = env('OKK_API_TOKEN', '');
-
-        try {
-            $response = Http::withHeaders([
-                'app-token' => $token,
-                'Content-Type' => 'application/json',
-            ])->timeout(30)->get("{$baseUrl}/rw-jabatan/{$nip}");
-
-            if (! $response->successful()) {
-                Log::warning("RiwayatJabatan API non-success for NIP {$nip}", ['status' => $response->status()]);
-
-                return is_array($pegawai->riwayat_jabatan) ? $pegawai->riwayat_jabatan : null;
-            }
-
-            $body = $response->json();
-            $records = data_get($body, 'data.data') ?? [];
-
-            if (! is_array($records)) {
-                Log::warning("RiwayatJabatan API: unexpected payload for NIP {$nip}", ['body' => $body]);
-
-                return is_array($pegawai->riwayat_jabatan) ? $pegawai->riwayat_jabatan : null;
-            }
-
-            if (! empty($records)) {
-                // Persist to DB cache
-                $pegawai->riwayat_jabatan = $records;
-                $pegawai->saveQuietly();
-
-                return $records;
-            }
-
-            return is_array($pegawai->riwayat_jabatan) ? $pegawai->riwayat_jabatan : null;
-        } catch (\Exception $e) {
-            Log::error("RiwayatJabatan API error for NIP {$nip}: ".$e->getMessage());
-
-            return is_array($pegawai->riwayat_jabatan) ? $pegawai->riwayat_jabatan : null;
-        } finally {
-            $this->recordApiHitProgress('Riwayat Jabatan API', $nip);
+        $master = $this->fetchMasterPegawaiFromOkk($nip, $pegawai);
+        if ($master !== null && ! empty($master['riwayat_jabatan'])) {
+            return $master['riwayat_jabatan'];
         }
+
+        return is_array($pegawai->riwayat_jabatan) ? $pegawai->riwayat_jabatan : null;
     }
 
     // ─────────────────────────────────────────────────────────────
@@ -830,6 +1037,85 @@ class PenilaianSyncService
         }
 
         return (float) $pengajuan->instrumen->skor;
+    }
+
+    /**
+     * Build sertifikasi records from accepted PengajuanPenilaian entries for a subindikator.
+     * Sertifikasi pulled from external API is stored for display only and must be
+     * submitted & approved by admin via PengajuanPenilaian before counting toward score.
+     */
+    private function getApprovedSertifikasiRecords(string $pegawaiId, string $subindikatorId): array
+    {
+        $approved = PengajuanPenilaian::where('pegawai_id', $pegawaiId)
+            ->where('subindikator_id', $subindikatorId)
+            ->where('status', 'Diterima')
+            ->get();
+
+        $records = [];
+        foreach ($approved as $item) {
+            $tglSertifikat = $item->tanggal_sk instanceof \Carbon\CarbonInterface
+                ? $item->tanggal_sk->format('d-m-Y')
+                : ($item->tanggal_sk ? date('d-m-Y', strtotime((string) $item->tanggal_sk)) : null);
+
+            $tglSelesai = $item->masa_berlaku_selesai instanceof \Carbon\CarbonInterface
+                ? $item->masa_berlaku_selesai->format('d-m-Y')
+                : ($item->masa_berlaku_selesai ? date('d-m-Y', strtotime((string) $item->masa_berlaku_selesai)) : null);
+
+            $records[] = [
+                'jenisKursusSertifikat' => 'Sertifikasi',
+                'tanggalSertifikat' => $tglSertifikat,
+                'masaBerlakuSertSelesai' => $tglSelesai,
+            ];
+        }
+
+        return $records;
+    }
+
+    /**
+     * Immediately recalculate and persist the "Diklat Kepemimpinan/Keahlian/Penjenjangan"
+     * score in penilaians for a single pegawai (e.g., right after Admin approves a sertifikasi submission).
+     */
+    public function recalculateDiklatKepemimpinanForPegawai(Pegawai $pegawai, SubIndikator $subindikator): ?array
+    {
+        $subindikator->loadMissing('instrumens');
+        $instrumens = $subindikator->instrumens ?? collect();
+        if ($instrumens->isEmpty()) {
+            return null;
+        }
+
+        $approvedSertifikasi = $this->getApprovedSertifikasiRecords((string) $pegawai->id, (string) $subindikator->id);
+        $nilai = $this->getNilaiDiklatKepemimpinan(
+            is_array($pegawai->riwayat_diklat) ? $pegawai->riwayat_diklat : [],
+            $approvedSertifikasi,
+            $instrumens,
+            is_array($pegawai->riwayat_pengembangan_kompetensi) ? $pegawai->riwayat_pengembangan_kompetensi : []
+        );
+
+        if ($nilai === null) {
+            return null;
+        }
+
+        $bobot = (float) ($subindikator->bobot ?? 0);
+        $hasil = $this->computeHasil($nilai, $bobot, false, false, null);
+
+        $penRec = Penilaian::where('pegawai_id', $pegawai->id)->first();
+        if (! $penRec) {
+            $penRec = new Penilaian;
+            $penRec->pegawai_id = $pegawai->id;
+            $penData = [];
+        } else {
+            $penData = is_array($penRec->penilaian) ? $penRec->penilaian : [];
+        }
+
+        $scoreEntry = [
+            'nilai' => round($nilai, 2),
+            'hasil' => round($hasil, 2),
+        ];
+        $penData[$subindikator->id] = $scoreEntry;
+        $penRec->penilaian = $penData;
+        $penRec->save();
+
+        return $scoreEntry;
     }
 
     /**
@@ -1253,8 +1539,17 @@ class PenilaianSyncService
         }
     }
 
-    private function isDiklatFungsionalRecord(array $record): bool
+    public static function isDiklatFungsionalRecord(array $record): bool
     {
+        $rawId = $record['jenisDiklatId'] ?? null;
+        if ($rawId !== null && trim((string) $rawId) !== '' && is_numeric($rawId) && (int) $rawId === 2) {
+            return true;
+        }
+
+        if (strtoupper(trim((string) ($record['jenisDiklat'] ?? ''))) === 'DIKLAT FUNGSIONAL') {
+            return true;
+        }
+
         return strtoupper(trim((string) ($record['jenisKursusSertifikat'] ?? ''))) === 'DIKLAT FUNGSIONAL';
     }
 
@@ -1308,42 +1603,8 @@ class PenilaianSyncService
      */
     public function fetchRiwayatPengembanganKompetensi(string $nip, Pegawai $pegawai): ?array
     {
-        $baseUrl = rtrim(env('OKK_API_BASE_URL', 'https://okk.dpd.go.id/dpd-portal/openapi/talenta/rw'), '/');
-        $token = env('OKK_API_TOKEN', '');
-
-        $kursusRecords = null;
-        $seminarRecords = null;
-        $kegiatanPegawaiRecords = null;
-
-        try {
-            $response = Http::withHeaders([
-                'app-token' => $token,
-                'Content-Type' => 'application/json',
-            ])->timeout(30)->get("{$baseUrl}/rw-kursus/{$nip}");
-
-            if (! $response->successful()) {
-                Log::warning("PengembanganKompetensi API non-success for NIP {$nip}", ['status' => $response->status()]);
-
-                return is_array($pegawai->riwayat_pengembangan_kompetensi)
-                    ? $pegawai->riwayat_pengembangan_kompetensi
-                    : null;
-            }
-
-            $body = $response->json();
-            $records = data_get($body, 'data.data') ?? [];
-
-            if (! is_array($records)) {
-                Log::warning("PengembanganKompetensi API: unexpected payload for NIP {$nip}", ['body' => $body]);
-                $kursusRecords = null;
-            } else {
-                $kursusRecords = $records;
-            }
-        } catch (\Exception $e) {
-            Log::error("PengembanganKompetensi API error for NIP {$nip}: ".$e->getMessage());
-            $kursusRecords = null;
-        } finally {
-            $this->recordApiHitProgress('Riwayat Kursus API', $nip);
-        }
+        $master = $this->fetchMasterPegawaiFromOkk($nip, $pegawai);
+        $kursusRecords = $master !== null ? $master['kursus'] : null;
 
         $seminarRecords = $this->fetchRiwayatPengembanganKompetensiSeminar($nip);
         $kegiatanPegawaiRecords = $this->fetchRiwayatPengembanganKompetensiKegiatanPegawai($nip);
@@ -1439,8 +1700,7 @@ class PenilaianSyncService
 
             foreach ($dedupedRiwayat as $record) {
                 // Exclude DIKLAT FUNGSIONAL – counted separately under Diklat scoring
-                $jenisKursus = strtoupper(trim((string) ($record['jenisKursusSertifikat'] ?? '')));
-                if ($jenisKursus === 'DIKLAT FUNGSIONAL') {
+                if (self::isDiklatFungsionalRecord($record)) {
                     continue;
                 }
 
@@ -1528,152 +1788,31 @@ class PenilaianSyncService
      */
     public function fetchRiwayatDiklatStruktural(string $nip, Pegawai $pegawai): ?array
     {
-        $baseUrl = rtrim(env('OKK_API_BASE_URL', 'https://okk.dpd.go.id/dpd-portal/openapi/talenta/rw'), '/');
-        $token = env('OKK_API_TOKEN', '');
-
-        $deduplicate = static function (array $records): array {
-            $seen = [];
-            $cleaned = [];
-            foreach ($records as $record) {
-                $nomor = trim((string) ($record['nomor'] ?? ''));
-                if ($nomor !== '') {
-                    if (isset($seen[$nomor])) {
-                        continue; // duplicate nomor – skip
-                    }
-                    $seen[$nomor] = true;
-                }
-                $cleaned[] = $record;
-            }
-
-            return $cleaned;
-        };
-
-        try {
-            $response = Http::withHeaders([
-                'app-token' => $token,
-                'Content-Type' => 'application/json',
-            ])->timeout(30)->get("{$baseUrl}/rw-diklat/{$nip}");
-
-            if (! $response->successful()) {
-                Log::warning("DiklatStruktural API non-success for NIP {$nip}", ['status' => $response->status()]);
-
-                return is_array($pegawai->riwayat_diklat) ? $pegawai->riwayat_diklat : null;
-            }
-
-            $body = $response->json();
-            $records = data_get($body, 'data.data') ?? [];
-
-            if (! is_array($records)) {
-                Log::warning("DiklatStruktural API: unexpected payload for NIP {$nip}", ['body' => $body]);
-
-                return is_array($pegawai->riwayat_diklat) ? $pegawai->riwayat_diklat : null;
-            }
-
-            if (empty($records) && is_array($pegawai->riwayat_diklat) && ! empty($pegawai->riwayat_diklat)) {
-                return $pegawai->riwayat_diklat;
-            }
-
-            $records = $deduplicate($records);
-
-            $existingRecords = is_array($pegawai->riwayat_diklat)
-                ? $pegawai->riwayat_diklat
-                : [];
-            $merged = $this->mergeRiwayatPengembanganKompetensiRecords($existingRecords, $records);
-
-            if (! empty($merged)) {
-                // Persist to DB cache
-                $pegawai->riwayat_diklat = $merged;
-                $pegawai->saveQuietly();
-            }
-
-            return ! empty($merged) ? $merged : (is_array($pegawai->riwayat_diklat) ? $pegawai->riwayat_diklat : null);
-        } catch (\Exception $e) {
-            Log::error("DiklatStruktural API error for NIP {$nip}: ".$e->getMessage());
-
-            return is_array($pegawai->riwayat_diklat) ? $pegawai->riwayat_diklat : null;
-        } finally {
-            $this->recordApiHitProgress('Diklat Struktural API', $nip);
+        $master = $this->fetchMasterPegawaiFromOkk($nip, $pegawai);
+        if ($master !== null && ! empty($master['riwayat_diklat'])) {
+            return $master['riwayat_diklat'];
         }
+
+        return is_array($pegawai->riwayat_diklat) ? $pegawai->riwayat_diklat : null;
     }
 
     /**
-     * Fetch riwayat sertifikasi for a single NIP from the OKK API.
+     * Fetch riwayat sertifikasi for a single NIP from the OKK apps-peta master API.
      * On success the raw (de-duplicated) records are persisted to
      * pegawai.riwayat_sertifikasi as a DB cache.
      * On failure the cached value is returned instead.
-     *
-     * Endpoint:  GET {OKK_API_BASE_URL}/rw-sertifikasi/{nip}
-     * De-duplication: records sharing the same non-empty `noSertifikat` are
-     * collapsed to a single entry.
      *
      * @param  Pegawai  $pegawai  used to read/write the DB cache
      * @return array|null de-duplicated records, or null if both API and cache are unavailable
      */
     public function fetchRiwayatSertifikasi(string $nip, Pegawai $pegawai): ?array
     {
-        $baseUrl = rtrim(env('OKK_API_BASE_URL', 'https://okk.dpd.go.id/dpd-portal/openapi/talenta/rw'), '/');
-        $token = env('OKK_API_TOKEN', '');
-
-        $deduplicate = static function (array $records): array {
-            $seen = [];
-            $cleaned = [];
-            foreach ($records as $record) {
-                $noSert = trim((string) ($record['noSertifikat'] ?? ''));
-                if ($noSert !== '') {
-                    if (isset($seen[$noSert])) {
-                        continue; // duplicate noSertifikat – skip
-                    }
-                    $seen[$noSert] = true;
-                }
-                $cleaned[] = $record;
-            }
-
-            return $cleaned;
-        };
-
-        try {
-            $response = Http::withHeaders([
-                'app-token' => $token,
-                'Content-Type' => 'application/json',
-            ])->timeout(30)->get("{$baseUrl}/rw-sertifikasi/{$nip}");
-
-            if (! $response->successful()) {
-                Log::warning("Sertifikasi API non-success for NIP {$nip}", ['status' => $response->status()]);
-
-                return is_array($pegawai->riwayat_sertifikasi) ? $pegawai->riwayat_sertifikasi : null;
-            }
-
-            $body = $response->json();
-            $records = data_get($body, 'data.data') ?? [];
-
-            if (! is_array($records)) {
-                Log::warning("Sertifikasi API: unexpected payload for NIP {$nip}", ['body' => $body]);
-
-                return is_array($pegawai->riwayat_sertifikasi) ? $pegawai->riwayat_sertifikasi : null;
-            }
-
-            if (empty($records) && is_array($pegawai->riwayat_sertifikasi) && ! empty($pegawai->riwayat_sertifikasi)) {
-                return $pegawai->riwayat_sertifikasi;
-            }
-
-            $records = $deduplicate($records);
-
-            if (! empty($records)) {
-                // Persist to DB cache
-                $pegawai->riwayat_sertifikasi = $records;
-                $pegawai->saveQuietly();
-
-                return $records;
-            }
-
-            return is_array($pegawai->riwayat_sertifikasi) ? $pegawai->riwayat_sertifikasi : null;
-        } catch (\Exception $e) {
-            Log::error("Sertifikasi API error for NIP {$nip}: ".$e->getMessage());
-
-            return is_array($pegawai->riwayat_sertifikasi) ? $pegawai->riwayat_sertifikasi : null;
-        } finally {
-            $this->recordApiHitProgress('Sertifikasi API', $nip);
+        $master = $this->fetchMasterPegawaiFromOkk($nip, $pegawai);
+        if ($master !== null && ! empty($master['riwayat_sertifikasi'])) {
+            return $master['riwayat_sertifikasi'];
         }
+
+        return is_array($pegawai->riwayat_sertifikasi) ? $pegawai->riwayat_sertifikasi : null;
     }
 
     /**
@@ -2071,7 +2210,7 @@ class PenilaianSyncService
                 // Fetch hukuman disiplin records once per pegawai
                 $hukumanRecords = null;
                 if (count($integritasIds) > 0 && $nipStr !== '') {
-                    $hukumanRecords = $this->fetchHukumanDisiplin($nipStr);
+                    $hukumanRecords = $this->fetchHukumanDisiplin($nipStr, $pegawai);
                 }
 
                 // Fetch riwayat jabatan records once per pegawai (Lama Jabatan & Keragaman)
@@ -2087,11 +2226,11 @@ class PenilaianSyncService
                 }
 
                 // Fetch riwayat diklat struktural and sertifikasi once per pegawai
+                // Note: riwayat_sertifikasi is only pulled/saved to DB here; scoring uses approved PengajuanPenilaian.
                 $riwayatDiklat = null;
-                $riwayatSertifikasi = null;
                 if (count($diklatIds) > 0 && $nipStr !== '') {
                     $riwayatDiklat = $this->fetchRiwayatDiklatStruktural($nipStr, $pegawai);
-                    $riwayatSertifikasi = $this->fetchRiwayatSertifikasi($nipStr, $pegawai);
+                    $this->fetchRiwayatSertifikasi($nipStr, $pegawai);
                 }
 
                 $pegawaiId = (string) ($pegawai->id ?? '');
@@ -2155,7 +2294,10 @@ class PenilaianSyncService
                         $nilai = $this->getNilaiPengembanganKompetensi($riwayatPengembanganKompetensi, $instrBySub[$subId] ?? collect())
                             ?? $oldNilai($subId);
                     } elseif (isset($diklatSet[$subId])) {
-                        $nilai = $this->getNilaiDiklatKepemimpinan($riwayatDiklat, $riwayatSertifikasi, $instrBySub[$subId] ?? collect(), $riwayatPengembanganKompetensi)
+                        $approvedSertifikasi = $pegawaiId !== ''
+                            ? $this->getApprovedSertifikasiRecords($pegawaiId, $subId)
+                            : [];
+                        $nilai = $this->getNilaiDiklatKepemimpinan($riwayatDiklat, $approvedSertifikasi, $instrBySub[$subId] ?? collect(), $riwayatPengembanganKompetensi)
                             ?? $oldNilai($subId);
                     } elseif (isset($kesesuaianPendidikanSet[$subId])) {
                         // Kesesuaian Bidang Ilmu: default value 100
