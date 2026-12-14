@@ -541,4 +541,40 @@ class KonselingController extends Controller
             'Content-Disposition' => 'inline; filename="' . $filename . '"',
         ]);
     }
+
+    /**
+     * Retrieve saved Formulir Diagnosa & counselor signature data URL for viewing or PDF export.
+     */
+    public function getDiagnosa(string $id)
+    {
+        $konseling = Konseling::with([
+            'pegawai:' . self::PEGAWAI_COLUMNS,
+            'konselor:id,pegawai_id,status',
+            'konselor.pegawai:' . self::PEGAWAI_COLUMNS,
+        ])->find($id);
+
+        if (!$konseling) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Data konseling tidak ditemukan',
+            ], Response::HTTP_NOT_FOUND);
+        }
+
+        $ttdDataUrl = null;
+        if ($konseling->ttd_konselor_path && Storage::disk('local')->exists($konseling->ttd_konselor_path)) {
+            $ext = strtolower(pathinfo($konseling->ttd_konselor_path, PATHINFO_EXTENSION)) ?: 'png';
+            $mime = $ext === 'jpg' ? 'image/jpeg' : "image/{$ext}";
+            $ttdDataUrl = 'data:' . $mime . ';base64,' . base64_encode(Storage::disk('local')->get($konseling->ttd_konselor_path));
+        }
+
+        return response()->json([
+            'success' => true,
+            'data' => [
+                'konseling' => $konseling,
+                'formulir_diagnosa' => $konseling->formulir_diagnosa,
+                'ttd_data_url' => $ttdDataUrl,
+                'updated_at' => $konseling->formulir_diagnosa_updated_at,
+            ],
+        ], Response::HTTP_OK);
+    }
 }

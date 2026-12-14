@@ -26,6 +26,9 @@ class Konseling extends Model
         'rekaman_url',
         'rekaman_path',
         'rekaman_filename',
+        'formulir_diagnosa',
+        'ttd_konselor_path',
+        'formulir_diagnosa_updated_at',
         'approved_at',
         'rejected_at',
         'cancelled_at',
@@ -35,11 +38,20 @@ class Konseling extends Model
     protected $casts = [
         'tanggal' => 'date:Y-m-d',
         'pertanyaan' => 'array',
+        'formulir_diagnosa' => 'array',
+        'formulir_diagnosa_updated_at' => 'datetime',
         'approved_at' => 'datetime',
         'rejected_at' => 'datetime',
         'cancelled_at' => 'datetime',
         'completed_at' => 'datetime',
     ];
+
+    protected $appends = ['has_formulir_diagnosa'];
+
+    public function getHasFormulirDiagnosaAttribute(): bool
+    {
+        return !empty($this->formulir_diagnosa);
+    }
 
     public function pegawai()
     {

@@ -591,4 +591,108 @@ class KonselorPortalController extends Controller
             'konseling_id' => $konseling?->id,
         ], Response::HTTP_OK);
     }
+
+    /**
+     * Save or update Formulir Diagnosa Awal Konsultan & counselor digital signature.
+     */
+    public function saveFormulirDiagnosa(Request $request, string $id)
+    {
+        $konselor = $this->resolveKonselor($request);
+        if (!$konselor) {
+            return $this->forbiddenResponse();
+        }
+
+        $konseling = Konseling::where('id', $id)
+            ->where('konselor_id', $konselor->id)
+            ->first();
+
+        if (!$konseling) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Pengajuan konseling tidak ditemukan atau bukan milik Anda.',
+            ], Response::HTTP_NOT_FOUND);
+        }
+
+        if (!in_array($konseling->status, ['Diterima', 'Selesai'], true)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Formulir diagnosa hanya dapat diisi untuk sesi konseling yang berstatus Diterima atau Selesai.',
+            ], Response::HTTP_UNPROCESSABLE_ENTITY);
+        }
+
+        try {
+            $validated = $request->validate([
+                'formulir_diagnosa' => 'required|array',
+                'ttd_data_url' => 'nullable|string',
+                'clear_ttd' => 'sometimes|boolean',
+            ]);
+
+            if (!empty($validated['clear_ttd'])) {
+                if ($konseling->ttd_konselor_path && Storage::disk('local')->exists($konseling->ttd_konselor_path)) {
+                    Storage::disk('local')->delete($konseling->ttd_konselor_path);
+                }
+                $konseling->ttd_konselor_path = null;
+            } elseif (!empty($validated['ttd_data_url'])) {
+                $dataUrl = trim($validated['ttd_data_url']);
+                if (!preg_match('/^data:image\/(png|jpeg|jpg|webp);base64,(.+)$/i', $dataUrl, $matches)) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Format gambar tanda tangan tidak valid. Gunakan PNG, JPG, atau WEBP.',
+                    ], Response::HTTP_UNPROCESSABLE_ENTITY);
+                }
+                $ext = strtolower($matches[1]) === 'jpeg' ? 'jpg' : strtolower($matches[1]);
+                $binary = base64_decode($matches[2], true);
+                if ($binary === false || strlen($binary) > 2 * 1024 * 1024) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Ukuran file tanda tangan maksimal 2 MB.',
+                    ], Response::HTTP_UNPROCESSABLE_ENTITY);
+                }
+
+                if ($konseling->ttd_konselor_path && Storage::disk('local')->exists($konseling->ttd_konselor_path)) {
+                    Storage::disk('local')->delete($konseling->ttd_konselor_path);
+                }
+
+                $path = "konseling-ttd/{$konseling->id}.{$ext}";
+                Storage::disk('local')->put($path, $binary);
+                $konseling->ttd_konselor_path = $path;
+            }
+
+            $konseling->formulir_diagnosa = $validated['formulir_diagnosa'];
+            $konseling->formulir_diagnosa_updated_at = now();
+            $konseling->save();
+
+            $konseling->load([
+                'pegawai:' . self::PEGAWAI_COLUMNS,
+                'konselor:id,pegawai_id,status',
+                'konselor.pegawai:' . self::PEGAWAI_COLUMNS,
+            ]);
+
+            $ttdDataUrl = null;
+            if ($konseling->ttd_konselor_path && Storage::disk('local')->exists($konseling->ttd_konselor_path)) {
+                $ext = strtolower(pathinfo($konseling->ttd_konselor_path, PATHINFO_EXTENSION)) ?: 'png';
+                $mime = $ext === 'jpg' ? 'image/jpeg' : "image/{$ext}";
+                $ttdDataUrl = 'data:' . $mime . ';base64,' . base64_encode(Storage::disk('local')->get($konseling->ttd_konselor_path));
+            }
+
+            return response()->json([
+                'success' => true,
+                'data' => $konseling,
+                'ttd_data_url' => $ttdDataUrl,
+                'message' => 'Formulir diagnosa dan pengesahan berhasil disimpan.',
+            ], Response::HTTP_OK);
+        } catch (ValidationException $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Validasi formulir diagnosa gagal',
+                'errors' => $e->errors(),
+            ], Response::HTTP_UNPROCESSABLE_ENTITY);
+        } catch (\Throwable $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Gagal menyimpan formulir diagnosa',
+                'error' => $e->getMessage(),
+            ], Response::HTTP_INTERNAL_SERVER_ERROR);
+        }
+    }
 }
