@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Indikator;
 use App\Models\Konseling;
 use App\Models\Konselor;
 use App\Models\KonselorJadwal;
@@ -9,6 +10,7 @@ use App\Models\KonselorUnavailableDate;
 use App\Models\KonselorUnitKerja;
 use App\Models\Pegawai;
 use App\Models\PetaJabatan;
+use App\Models\SubIndikator;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -295,12 +297,26 @@ class KonselingController extends Controller
             ];
         })->values();
 
+        $indikators = Indikator::with([
+            'subIndikators' => fn ($q) => $q->where('isactive', true)->orderBy('subindikator'),
+        ])->get()->map(function ($ind) {
+            return [
+                'id' => $ind->id,
+                'indikator' => $ind->indikator ?? $ind->nama ?? '',
+                'sub_indikators' => $ind->subIndikators->map(fn ($s) => [
+                    'id' => $s->id,
+                    'subindikator' => $s->subindikator,
+                ])->values(),
+            ];
+        })->filter(fn ($ind) => $ind['sub_indikators']->isNotEmpty())->values();
+
         return response()->json([
             'success' => true,
             'data' => [
                 'unit_kerja' => $targetUnit->unit_kerja,
                 'peta_jabatan_id' => $targetUnit->id,
                 'konselors' => $resultKonselors,
+                'indikators' => $indikators,
             ],
         ], Response::HTTP_OK);
     }
@@ -355,6 +371,8 @@ class KonselingController extends Controller
                 'keperluan' => 'required|string|max:2000',
                 'pertanyaan' => 'nullable|array',
                 'pertanyaan.*' => 'required|string|max:1000',
+                'subindikator_ids' => 'nullable|array',
+                'subindikator_ids.*' => 'required|uuid|exists:sub_indikators,id',
             ]);
 
             // Enforce 1 active counseling per employee until Selesai / Ditolak / Dibatalkan
@@ -419,7 +437,26 @@ class KonselingController extends Controller
                 }
             }
 
-            $konseling = DB::transaction(function () use ($validated, $konselor, $targetUnit, $pegawai, $formattedQuestions) {
+            $formattedSubIndikators = [];
+            if (!empty($validated['subindikator_ids'])) {
+                $subIds = array_values(array_unique($validated['subindikator_ids']));
+                $subs = SubIndikator::with('indikator')->whereIn('id', $subIds)->get()->keyBy('id');
+                foreach ($subIds as $sid) {
+                    $sub = $subs->get($sid);
+                    if ($sub) {
+                        $formattedSubIndikators[] = [
+                            'indikator_id' => $sub->indikator_id,
+                            'indikator_name' => $sub->indikator?->indikator ?? '-',
+                            'subindikator_id' => $sub->id,
+                            'subindikator_name' => $sub->subindikator,
+                            'saran_konselor' => null,
+                            'answered_at' => null,
+                        ];
+                    }
+                }
+            }
+
+            $konseling = DB::transaction(function () use ($validated, $konselor, $targetUnit, $pegawai, $formattedQuestions, $formattedSubIndikators) {
                 $slotTaken = Konseling::where('konselor_id', $konselor->id)
                     ->whereIn('status', ['Diajukan', 'Diterima'])
                     ->whereDate('tanggal', $validated['tanggal'])
@@ -441,6 +478,7 @@ class KonselingController extends Controller
                     'jam_selesai' => $validated['jam_selesai'],
                     'keperluan' => trim($validated['keperluan']),
                     'pertanyaan' => $formattedQuestions,
+                    'subindikator_konsultasi' => $formattedSubIndikators,
                     'status' => 'Diajukan',
                 ]);
             });
@@ -572,6 +610,7 @@ class KonselingController extends Controller
             'data' => [
                 'konseling' => $konseling,
                 'formulir_diagnosa' => $konseling->formulir_diagnosa,
+                'pegawai_asesmen' => Konseling::buildPegawaiAsesmenSnapshot($konseling->pegawai),
                 'ttd_data_url' => $ttdDataUrl,
                 'updated_at' => $konseling->formulir_diagnosa_updated_at,
             ],

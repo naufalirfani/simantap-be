@@ -184,7 +184,11 @@ class PenilaianSyncServiceTest extends TestCase
                 'pelatihan' => [
                     [
                         'kategori' => 'diklat',
-                        'raw_json' => ['id' => 'd-1', 'nomor' => '001/PKP/2022', 'latihanStrukturalNama' => 'PKP'],
+                        'raw_json' => ['id' => 'd-1', 'latihanStrukturalId' => '2', 'nomor' => '001/PKP/2022', 'latihanStrukturalNama' => 'PKP'],
+                    ],
+                    [
+                        'kategori' => 'diklat',
+                        'raw_json' => ['id' => 'd-2', 'latihanStrukturalId' => '8', 'nomor' => '002/LATSAR/2025', 'latihanStrukturalNama' => 'LATSAR CPNS'],
                     ],
                     [
                         'kategori' => 'kursus',

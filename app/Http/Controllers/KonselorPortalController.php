@@ -415,9 +415,12 @@ class KonselorPortalController extends Controller
 
         try {
             $validated = $request->validate([
-                'answers' => 'required|array',
+                'answers' => 'present|array',
                 'answers.*.id' => 'required|string',
                 'answers.*.jawaban' => 'nullable|string|max:2000',
+                'subindikator_answers' => 'nullable|array',
+                'subindikator_answers.*.subindikator_id' => 'required|string',
+                'subindikator_answers.*.saran_konselor' => 'nullable|string|max:2000',
                 'catatan_konselor' => 'nullable|string|max:2000',
             ]);
 
@@ -439,6 +442,25 @@ class KonselorPortalController extends Controller
             unset($q);
 
             $konseling->pertanyaan = $questions;
+
+            if (!empty($validated['subindikator_answers'])) {
+                $subMap = [];
+                foreach ($validated['subindikator_answers'] as $sa) {
+                    $subMap[$sa['subindikator_id']] = trim((string) ($sa['saran_konselor'] ?? ''));
+                }
+                $subList = $konseling->subindikator_konsultasi ?? [];
+                foreach ($subList as &$subItem) {
+                    $sid = $subItem['subindikator_id'] ?? null;
+                    if ($sid !== null && array_key_exists($sid, $subMap)) {
+                        $txt = $subMap[$sid];
+                        $subItem['saran_konselor'] = $txt !== '' ? $txt : null;
+                        $subItem['answered_at'] = $txt !== '' ? ($subItem['answered_at'] ?? $nowIso) : null;
+                    }
+                }
+                unset($subItem);
+                $konseling->subindikator_konsultasi = $subList;
+            }
+
             if (array_key_exists('catatan_konselor', $validated)) {
                 $konseling->catatan_konselor = $validated['catatan_konselor'];
             }
@@ -581,7 +603,7 @@ class KonselorPortalController extends Controller
         Konseling::autoRejectExpired();
 
         $konseling = Konseling::where('konselor_id', $konselor->id)
-            ->where('status', 'Diterima')
+            ->whereIn('status', ['Diajukan', 'Diterima'])
             ->whereHas('pegawai', fn ($q) => $q->where('nip', $pegawai_nip))
             ->first();
 
@@ -658,7 +680,27 @@ class KonselorPortalController extends Controller
                 $konseling->ttd_konselor_path = $path;
             }
 
-            $konseling->formulir_diagnosa = $validated['formulir_diagnosa'];
+            $formulir = $validated['formulir_diagnosa'];
+            $snapshot = Konseling::buildPegawaiAsesmenSnapshot($konseling->pegawai);
+
+            // Enforce readonly Potensi (Bagian II) & Kompetensi (Bagian III) values from Pegawai's actual assessment
+            if (isset($formulir['bagian2']) && is_array($formulir['bagian2'])) {
+                foreach ($snapshot['potensi'] as $idx => $p) {
+                    if (isset($formulir['bagian2'][$idx]) && is_array($formulir['bagian2'][$idx])) {
+                        $formulir['bagian2'][$idx]['skor'] = $p['skor'];
+                    }
+                }
+            }
+            if (isset($formulir['bagian3']) && is_array($formulir['bagian3'])) {
+                foreach ($snapshot['kompetensi'] as $idx => $k) {
+                    if (isset($formulir['bagian3'][$idx]) && is_array($formulir['bagian3'][$idx])) {
+                        $formulir['bagian3'][$idx]['standar_level'] = $k['standar_level'];
+                        $formulir['bagian3'][$idx]['capaian_aktual'] = $k['capaian_aktual'];
+                    }
+                }
+            }
+
+            $konseling->formulir_diagnosa = $formulir;
             $konseling->formulir_diagnosa_updated_at = now();
             $konseling->save();
 

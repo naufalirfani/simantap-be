@@ -150,6 +150,9 @@ class PenilaianSyncService
                         $kursus[] = $raw;
                     }
                 } elseif ($kategori === 'diklat') {
+                    if (trim((string) ($raw['latihanStrukturalId'] ?? '')) !== '2') {
+                        continue;
+                    }
                     $nomor = trim((string) ($raw['nomor'] ?? ''));
                     if ($nomor !== '') {
                         if (isset($seenDiklatNomor[$nomor])) {
@@ -271,14 +274,8 @@ class PenilaianSyncService
                 $pegawai->riwayat_jabatan = $extracted['riwayat_jabatan'];
                 $dirty = true;
             }
-            if (! empty($extracted['riwayat_diklat'])) {
-                $existingDiklat = is_array($pegawai->riwayat_diklat) ? $pegawai->riwayat_diklat : [];
-                $mergedDiklat = $this->mergeRiwayatPengembanganKompetensiRecords($existingDiklat, $extracted['riwayat_diklat']);
-                if (! empty($mergedDiklat)) {
-                    $pegawai->riwayat_diklat = $mergedDiklat;
-                    $extracted['riwayat_diklat'] = $mergedDiklat;
-                }
-            }
+            $pegawai->riwayat_diklat = $extracted['riwayat_diklat'];
+            $dirty = true;
             if (! empty($extracted['riwayat_sertifikasi'])) {
                 $pegawai->riwayat_sertifikasi = $extracted['riwayat_sertifikasi'];
                 $dirty = true;
