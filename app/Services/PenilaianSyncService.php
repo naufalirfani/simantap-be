@@ -202,27 +202,32 @@ class PenilaianSyncService
      */
     public function fetchMasterPegawaiFromOkk(string $nip, Pegawai $pegawai, bool $forceRefresh = false): ?array
     {
+        $nip = trim($nip);
         if (! $forceRefresh && array_key_exists($nip, $this->masterPegawaiCache)) {
             return $this->masterPegawaiCache[$nip];
         }
 
-        $baseUrl = rtrim(env('OKK_API_BASE_URL', 'https://okk.dpd.go.id/apps-peta'), '/');
-        $token = env('OKK_API_TOKEN', '');
+        $baseUrl = rtrim((string) (config('services.okk.base_url') ?: env('OKK_API_BASE_URL', 'https://okk.dpd.go.id/apps-peta')), '/');
+        $token = (string) (config('services.okk.token') ?: env('OKK_API_TOKEN', ''));
 
         try {
+            $endpoint = "{$baseUrl}/api-peta/v1/master/pegawai";
             $response = Http::withHeaders([
                 'x-api-token' => $token,
                 'Accept' => 'application/json',
             ])->withOptions([
                 'verify' => false,
-            ])->timeout(30)->get("{$baseUrl}/api-peta/v1/master/pegawai", [
+            ])->timeout(30)->get($endpoint, [
                 'q' => $nip,
                 'include' => 'all',
                 'include_raw' => 'true',
             ]);
 
             if (! $response->successful()) {
-                Log::warning("Master Pegawai OKK API non-success for NIP {$nip}", ['status' => $response->status()]);
+                Log::warning("Master Pegawai OKK API non-success for NIP {$nip}", [
+                    'url' => $endpoint,
+                    'status' => $response->status(),
+                ]);
                 $this->masterPegawaiCache[$nip] = null;
 
                 return null;
@@ -232,7 +237,13 @@ class PenilaianSyncService
             $items = data_get($body, 'data');
 
             if (! is_array($items) || empty($items)) {
-                Log::warning("Master Pegawai OKK API: empty data for NIP {$nip}");
+                Log::warning("Master Pegawai OKK API: empty data for NIP {$nip}", [
+                    'url' => $endpoint,
+                    'q' => $nip,
+                    'status' => $response->status(),
+                    'total' => data_get($body, 'total'),
+                    'success' => data_get($body, 'success'),
+                ]);
                 $this->masterPegawaiCache[$nip] = null;
 
                 return null;

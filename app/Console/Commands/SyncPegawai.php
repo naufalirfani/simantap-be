@@ -44,8 +44,8 @@ class SyncPegawai extends Command
         Log::info('Pegawai sync started');
 
         try {
-            $apiBaseUrl = rtrim(env('OKK_API_BASE_URL', 'https://okk.dpd.go.id/apps-peta'), '/');
-            $apiToken = env('OKK_API_TOKEN');
+            $apiBaseUrl = rtrim((string) (config('services.okk.base_url') ?: env('OKK_API_BASE_URL', 'https://okk.dpd.go.id/apps-peta')), '/');
+            $apiToken = (string) (config('services.okk.token') ?: env('OKK_API_TOKEN', ''));
             $this->apiToken = $apiToken;
 
             if (!$apiToken) {

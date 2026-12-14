@@ -35,4 +35,9 @@ return [
         ],
     ],
 
+    'okk' => [
+        'base_url' => env('OKK_API_BASE_URL', 'https://okk.dpd.go.id/apps-peta'),
+        'token' => env('OKK_API_TOKEN', ''),
+    ],
+
 ];
