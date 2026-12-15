@@ -109,6 +109,8 @@ Route::middleware(['log.api.requests', 'verify.api.token', 'whitelist.ip'])->gro
     // Custom routes must be declared BEFORE apiResource to prevent {lampiran-asesmen} wildcard from catching them
     Route::get('lampiran-asesmens/{id}/download', [LampiranAsesmenController::class, 'download']);
     Route::post('lampiran-asesmens/by-pegawai-and-nama', [LampiranAsesmenController::class, 'updateByPegawaiAndNama']);
+    Route::post('lampiran-asesmens/bulk-resolve', [LampiranAsesmenController::class, 'bulkResolve']);
+    Route::post('lampiran-asesmens/bulk-upload', [LampiranAsesmenController::class, 'bulkUpload']);
     Route::apiResource('lampiran-asesmens', LampiranAsesmenController::class);
 
     // Pengajuan Penilaian Routes
