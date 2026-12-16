@@ -32,6 +32,8 @@ class SyncPenilaianBatchJob implements ShouldQueue
 
     public function handle(PenilaianSyncService $syncService): void
     {
+        ini_set('memory_limit', '512M');
+
         Log::info('SyncPenilaianBatchJob: starting batch', [
             'count' => count($this->nips),
             'nips'  => $this->nips,

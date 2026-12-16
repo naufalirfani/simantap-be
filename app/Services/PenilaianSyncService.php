@@ -268,6 +268,7 @@ class PenilaianSyncService
             }
 
             $extracted = self::extractMasterPegawaiData($matchedItem);
+            unset($response, $body, $items, $matchedItem);
 
             // Persist DB caches on pegawai
             $dirty = false;
@@ -2030,6 +2031,7 @@ class PenilaianSyncService
     public function syncPenilaian(?array $filterNips = null): array
     {
         set_time_limit(600);
+        ini_set('memory_limit', '512M');
 
         $allSub = SubIndikator::with('indikator')->get()->keyBy('id');
         $instrBySub = Instrumen::all()->groupBy('subindikator_id');
@@ -2183,13 +2185,39 @@ class PenilaianSyncService
         if ($filterNips !== null) {
             $query->whereIn('nip', $filterNips);
         }
-        $pegawais = $query->get();
 
         $updated = 0;
         $errors = [];
 
-        foreach ($pegawais as $pegawai) {
-            try {
+        $query->chunk(25, function ($pegawais) use (
+            &$updated,
+            &$errors,
+            $allSub,
+            $instrBySub,
+            $standarMap,
+            $masaSet,
+            $skpSet,
+            $kualifikasiSet,
+            $integritasSet,
+            $lamaJabatanSet,
+            $keragamanSet,
+            $pengembanganKompetensiSet,
+            $diklatSet,
+            $kesesuaianPendidikanSet,
+            $penugasanTimKerjaSet,
+            $penugasanNondefinitifSet,
+            $penghargaanCapaianKinerjaSet,
+            $umpanBalik360Set,
+            $skpIds,
+            $integritasIds,
+            $lamaJabatanIds,
+            $keragamanIds,
+            $pengembanganKompetensiIds,
+            $diklatIds
+        ) {
+            foreach ($pegawais as $pegawai) {
+                $this->masterPegawaiCache = [];
+                try {
                 $jid = $pegawai->jenis_jabatan_id ?? null;
                 $nipStr = (string) ($pegawai->nip ?? '');
 
@@ -2364,6 +2392,8 @@ class PenilaianSyncService
                 $errors[] = ['pegawai_nip' => $pegawai->nip ?? null, 'error' => $e->getMessage()];
             }
         }
+            $this->masterPegawaiCache = [];
+        });
 
         return ['updated' => $updated, 'errors' => $errors];
     }

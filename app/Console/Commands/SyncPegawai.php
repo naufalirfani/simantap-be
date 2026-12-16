@@ -37,8 +37,9 @@ class SyncPegawai extends Command
      */
     public function handle()
     {
-        // Set time limit to 10 minutes for long-running sync
+        // Set time limit to 10 minutes and memory limit for long-running sync
         set_time_limit(600);
+        ini_set('memory_limit', '512M');
 
         $this->info('Starting pegawai synchronization...');
         Log::info('Pegawai sync started');
@@ -59,8 +60,23 @@ class SyncPegawai extends Command
             $this->info("API URL: {$apiUrl}");
             Log::info("Fetching from API: {$apiUrl}");
 
-            // Fetch all pages (without q parameter to retrieve all pegawai)
-            $allData = [];
+            // Pre-fetch static lookup maps once across all pages
+            $jenisJabatanMap = JenisJabatan::pluck('id', 'name')->toArray();
+            $petaJabatanList = PetaJabatan::select(['id', 'nama_jabatan', 'unit_kerja'])->get();
+            $petaJabatanMap = [];
+            foreach ($petaJabatanList as $pj) {
+                $jabKey = mb_strtolower(trim((string) $pj->nama_jabatan));
+                $unitKey = mb_strtolower(trim((string) $pj->unit_kerja));
+                $petaJabatanMap["{$jabKey}|{$unitKey}"] = $pj->id;
+                if (! isset($petaJabatanMap["{$jabKey}|"])) {
+                    $petaJabatanMap["{$jabKey}|"] = $pj->id;
+                }
+            }
+            unset($petaJabatanList);
+
+            // Fetch and persist page-by-page to keep memory usage low
+            $totals = ['synced' => 0, 'inserted' => 0, 'updated' => 0, 'deleted' => 0, 'errors' => 0];
+            $totalRecords = 0;
             $currentPage = 1;
             $lastPage = 1;
             $limit = 100;
@@ -102,24 +118,30 @@ class SyncPegawai extends Command
                     return Command::FAILURE;
                 }
 
-                $pageCount = count($data['data']);
+                $pageItems = $data['data'];
+                $pageCount = count($pageItems);
+                $totalRecords += $pageCount;
                 $this->info("  Retrieved {$pageCount} records");
                 Log::info("Page {$currentPage} retrieved {$pageCount} records");
-
-                $allData = array_merge($allData, $data['data']);
 
                 $total = (int) ($data['total'] ?? 0);
                 $respLimit = (int) ($data['limit'] ?? $limit);
                 $lastPage = $respLimit > 0 ? max(1, (int) ceil($total / $respLimit)) : 1;
+
+                unset($response, $data);
+
+                $this->syncToDatabase($pageItems, $jenisJabatanMap, $petaJabatanMap, $totals);
+                unset($pageItems);
+                if (function_exists('gc_collect_cycles')) {
+                    gc_collect_cycles();
+                }
+
                 $currentPage++;
             } while ($currentPage <= $lastPage);
 
-            $totalRecords = count($allData);
             $this->info("Fetched {$totalRecords} records total");
-            Log::info("Total records fetched: {$totalRecords}");
-
-            // Sync to database
-            $this->syncToDatabase($allData);
+            $this->info("Synced: {$totals['synced']} records (Inserted: {$totals['inserted']}, Updated: {$totals['updated']}, Deleted: {$totals['deleted']}, Errors: {$totals['errors']})");
+            Log::info('Database sync completed', $totals);
             (new StatistikController())->sync();
             $this->info('Synchronization completed successfully!');
             Log::info('Pegawai sync completed successfully');
@@ -136,28 +158,19 @@ class SyncPegawai extends Command
     }
 
     /**
-     * Sync data to database
+     * Sync a page of data to database
      */
-    private function syncToDatabase(array $data): void
+    private function syncToDatabase(array $data, array $jenisJabatanMap, array $petaJabatanMap, array &$totals): void
     {
-        $this->info('Starting database sync...');
-        Log::info('Starting database sync', ['total_records' => count($data)]);
+        $pageNips = array_values(array_filter(array_map(
+            static fn ($row) => trim((string) ($row['nip'] ?? '')),
+            $data
+        )));
+        $existingPegawaiByNip = ! empty($pageNips)
+            ? Pegawai::whereIn('nip', $pageNips)->get()->keyBy('nip')
+            : collect();
 
-        // Pre-fetch jenis_jabatan, peta_jabatan, and existing pegawai mappings for performance
-        $jenisJabatanMap = JenisJabatan::pluck('id', 'name')->toArray();
-        $existingPegawaiByNip = Pegawai::all()->keyBy('nip');
-        $petaJabatanList = PetaJabatan::select(['id', 'nama_jabatan', 'unit_kerja'])->get();
-        $petaJabatanMap = [];
-        foreach ($petaJabatanList as $pj) {
-            $jabKey = mb_strtolower(trim((string) $pj->nama_jabatan));
-            $unitKey = mb_strtolower(trim((string) $pj->unit_kerja));
-            $petaJabatanMap["{$jabKey}|{$unitKey}"] = $pj->id;
-            if (! isset($petaJabatanMap["{$jabKey}|"])) {
-                $petaJabatanMap["{$jabKey}|"] = $pj->id;
-            }
-        }
-
-        DB::transaction(function () use ($data, $jenisJabatanMap, $existingPegawaiByNip, $petaJabatanMap) {
+        DB::transaction(function () use ($data, $jenisJabatanMap, $existingPegawaiByNip, $petaJabatanMap, &$totals) {
             $synced = 0;
             $updated = 0;
             $inserted = 0;
@@ -295,14 +308,11 @@ class SyncPegawai extends Command
                 }
             }
 
-            $this->info("Synced: {$synced} records (Inserted: {$inserted}, Updated: {$updated}, Deleted: {$deleted}, Errors: {$errors})");
-            Log::info('Database sync completed', [
-                'synced' => $synced,
-                'inserted' => $inserted,
-                'updated' => $updated,
-                'deleted' => $deleted,
-                'errors' => $errors,
-            ]);
+            $totals['synced'] += $synced;
+            $totals['inserted'] += $inserted;
+            $totals['updated'] += $updated;
+            $totals['deleted'] += $deleted;
+            $totals['errors'] += $errors;
         });
     }
 
