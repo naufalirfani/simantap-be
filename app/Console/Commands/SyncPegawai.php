@@ -263,8 +263,8 @@ class SyncPegawai extends Command
                     $profileJson = $extracted['json'] ?? [];
 
                     // Resolve peta_jabatan_id by matching jabatan and unit
-                    $jabatanName = $item['jabatan_nama'] ?? ($profileJson['jabatanNama'] ?? null);
-                    $unitName = $item['unor_nama'] ?? ($profileJson['unorNama'] ?? null);
+                    $jabatanName = $item['st_jabatan'] ?? ($profileJson['jabatanNama'] ?? null);
+                    $unitName = $item['st_unor_nama'] ?? ($profileJson['unorNama'] ?? null);
                     $petaJabatanId = null;
                     if ($jabatanName) {
                         $jabKey = mb_strtolower(trim((string) $jabatanName));
@@ -304,6 +304,11 @@ class SyncPegawai extends Command
                     }));
                     $mergedKomp = $this->mergeUniqueKompetensi($extracted['kursus'], $nusaOnlyKomp);
 
+                    $rawJenisJabatan = trim((string) ($item['jenis_jabatan'] ?? ($profileJson['jenisJabatan'] ?? '')));
+                    $formattedJenisJabatan = $rawJenisJabatan !== ''
+                        ? Str::title(str_replace('_', ' ', mb_strtolower($rawJenisJabatan)))
+                        : null;
+
                     $pegawaiData = [
                         'pegawai_id' => $pegawai?->pegawai_id ?? ($profileJson['id'] ?? (string) Str::uuid()),
                         'nip' => $nip,
@@ -311,7 +316,7 @@ class SyncPegawai extends Command
                         'email' => $resolvedEmail,
                         'unit_organisasi_name' => $unitName,
                         'jabatan_name' => $jabatanName,
-                        'jenis_jabatan' => $item['jenis_jabatan'] ?? ($profileJson['jenisJabatan'] ?? null),
+                        'jenis_jabatan' => $formattedJenisJabatan,
                         'jenis_jabatan_id' => $jenisJabatanId,
                         'peta_jabatan_id' => $petaJabatanId,
                         'golongan' => $item['gol_akhir'] ?? ($profileJson['golRuangAkhir'] ?? null),
