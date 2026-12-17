@@ -28,7 +28,10 @@ class SyncPenilaianBatchJob implements ShouldQueue
     /**
      * @param  string[] $nips  NIPs to process in this batch (max 100).
      */
-    public function __construct(private readonly array $nips) {}
+    public function __construct(
+        private readonly array $nips,
+        private readonly bool $dbOnly = false
+    ) {}
 
     public function handle(PenilaianSyncService $syncService): void
     {
@@ -40,7 +43,7 @@ class SyncPenilaianBatchJob implements ShouldQueue
         ]);
 
         try {
-            $result = $syncService->syncPenilaian($this->nips);
+            $result = $syncService->setUseDbOnly($this->dbOnly)->syncPenilaian($this->nips);
 
             Log::info('SyncPenilaianBatchJob: batch complete', [
                 'updated' => $result['updated'],

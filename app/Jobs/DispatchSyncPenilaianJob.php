@@ -29,7 +29,10 @@ class DispatchSyncPenilaianJob implements ShouldQueue
     /**
      * @param  string[]|null $filterNips  When provided, restrict sync to these NIPs only.
      */
-    public function __construct(private readonly ?array $filterNips = null) {}
+    public function __construct(
+        private readonly ?array $filterNips = null,
+        private readonly bool $dbOnly = false
+    ) {}
 
     public function handle(): void
     {
@@ -69,7 +72,7 @@ class DispatchSyncPenilaianJob implements ShouldQueue
         }
 
         foreach ($chunks as $index => $chunk) {
-            SyncPenilaianBatchJob::dispatch($chunk);
+            SyncPenilaianBatchJob::dispatch($chunk, $this->dbOnly);
 
             Log::info("DispatchSyncPenilaianJob: dispatched batch #" . ($index + 1), [
                 'count' => count($chunk),

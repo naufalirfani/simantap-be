@@ -129,17 +129,18 @@ class Konseling extends Model
         $standarTargetLabel = '';
 
         if ($pegawai) {
-            $pegawai->loadMissing(['penilaian', 'jenisJabatan']);
-            $penilaianData = $pegawai->penilaian?->penilaian ?? [];
+            $jenisJabatanId = $pegawai->jenis_jabatan_id ?: Pegawai::where('id', $pegawai->id)->value('jenis_jabatan_id');
+            $penilaianRecord = $pegawai->penilaian ?: Penilaian::where('pegawai_id', $pegawai->id)->latest('updated_at')->first();
+            $penilaianData = $penilaianRecord?->penilaian ?? [];
 
-            if ($pegawai->jenis_jabatan_id) {
-                $standarBySub = StandarKompetensiMsk::where('jenis_jabatan_id', $pegawai->jenis_jabatan_id)
+            if ($jenisJabatanId) {
+                $standarBySub = StandarKompetensiMsk::where('jenis_jabatan_id', $jenisJabatanId)
                     ->pluck('standar', 'subindikator_id')
                     ->toArray();
             }
 
             $maxStd = !empty($standarBySub) ? max(array_map('intval', array_values($standarBySub))) : 0;
-            $jabatanLabel = $pegawai->jabatan_name ?: $pegawai->jenisJabatan?->name;
+            $jabatanLabel = $pegawai->jabatan_name ?: ($jenisJabatanId ? JenisJabatan::where('id', $jenisJabatanId)->value('name') : null);
             if ($maxStd > 0 && $jabatanLabel) {
                 $standarTargetLabel = "Level {$maxStd} ({$jabatanLabel})";
             } elseif ($jabatanLabel) {

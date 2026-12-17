@@ -50,6 +50,15 @@ class PenilaianSyncService
      */
     private array $masterPegawaiCache = [];
 
+    private bool $useDbOnly = false;
+
+    public function setUseDbOnly(bool $useDbOnly = true): self
+    {
+        $this->useDbOnly = $useDbOnly;
+
+        return $this;
+    }
+
     /**
      * Resolve jenisDiklat label from jenisDiklatId or fallback to Camel/Title-cased jenisKursusSertifikat.
      */
@@ -150,7 +159,7 @@ class PenilaianSyncService
                         $kursus[] = $raw;
                     }
                 } elseif ($kategori === 'diklat') {
-                    if (trim((string) ($raw['latihanStrukturalId'] ?? '')) !== '2') {
+                    if (trim((string) ($raw['latihanStrukturalId'] ?? '')) !== '2' && trim((string) ($raw['latihanStrukturalId'] ?? '')) !== '3' && trim((string) ($raw['latihanStrukturalId'] ?? '')) !== '4' && trim((string) ($raw['latihanStrukturalId'] ?? '')) !== '5') {
                         continue;
                     }
                     $nomor = trim((string) ($raw['nomor'] ?? ''));
@@ -205,6 +214,42 @@ class PenilaianSyncService
         $nip = trim($nip);
         if (! $forceRefresh && array_key_exists($nip, $this->masterPegawaiCache)) {
             return $this->masterPegawaiCache[$nip];
+        }
+
+        if ($this->useDbOnly && ! $forceRefresh) {
+            $decodeJsonField = static function ($val): array {
+                if (is_array($val)) {
+                    return $val;
+                }
+                if (is_string($val) && $val !== '') {
+                    $decoded = json_decode($val, true);
+
+                    return is_array($decoded) ? $decoded : [];
+                }
+
+                return [];
+            };
+
+            $profileJson = $pegawai->json;
+            if (is_string($profileJson) && $profileJson !== '') {
+                $profileJson = json_decode($profileJson, true);
+            }
+
+            $extracted = [
+                'json' => is_array($profileJson) ? $profileJson : null, 
+                'riwayat_skp' => $decodeJsonField($pegawai->riwayat_skp),
+                'riwayat_hukdis' => $decodeJsonField($pegawai->riwayat_hukdis),
+                'riwayat_jabatan' => $decodeJsonField($pegawai->riwayat_jabatan),
+                'kursus' => $decodeJsonField($pegawai->riwayat_pengembangan_kompetensi),
+                'riwayat_diklat' => $decodeJsonField($pegawai->riwayat_diklat),
+                'riwayat_sertifikasi' => $decodeJsonField($pegawai->riwayat_sertifikasi),
+                'riwayat_pendidikan' => $decodeJsonField($pegawai->riwayat_pendidikan),
+            ];
+
+            $this->masterPegawaiCache[$nip] = $extracted;
+            $this->recordApiHitProgress('Database Cache', $nip);
+
+            return $extracted;
         }
 
         $baseUrl = rtrim((string) (config('services.okk.base_url') ?: env('OKK_API_BASE_URL', 'https://okk.dpd.go.id/apps-peta')), '/');

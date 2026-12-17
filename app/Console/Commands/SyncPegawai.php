@@ -76,6 +76,7 @@ class SyncPegawai extends Command
 
             // Fetch and persist page-by-page to keep memory usage low
             $totals = ['synced' => 0, 'inserted' => 0, 'updated' => 0, 'deleted' => 0, 'errors' => 0];
+            $seenApiNips = [];
             $totalRecords = 0;
             $currentPage = 1;
             $lastPage = 1;
@@ -130,6 +131,13 @@ class SyncPegawai extends Command
 
                 unset($response, $data);
 
+                foreach ($pageItems as $row) {
+                    $rowNip = trim((string) ($row['nip'] ?? ''));
+                    if ($rowNip !== '') {
+                        $seenApiNips[$rowNip] = true;
+                    }
+                }
+
                 $this->syncToDatabase($pageItems, $jenisJabatanMap, $petaJabatanMap, $totals);
                 unset($pageItems);
                 if (function_exists('gc_collect_cycles')) {
@@ -138,6 +146,38 @@ class SyncPegawai extends Command
 
                 $currentPage++;
             } while ($currentPage <= $lastPage);
+
+            // Delete local pegawai records that no longer exist in the API (e.g. retired or mutated)
+            if (! empty($seenApiNips)) {
+                Pegawai::select(['id', 'nip', 'name'])->chunk(200, function ($chunk) use ($seenApiNips, &$totals) {
+                    foreach ($chunk as $stale) {
+                        $staleNip = trim((string) ($stale->nip ?? ''));
+                        if ($staleNip !== '' && isset($seenApiNips[$staleNip])) {
+                            continue;
+                        }
+
+                        try {
+                            DB::transaction(function () use ($stale) {
+                                Penilaian::where('pegawai_id', $stale->id)->delete();
+                                $stale->delete();
+                            });
+                            $totals['deleted']++;
+                            Log::info('Deleted stale pegawai not found in OKK API (retired/mutated)', [
+                                'id' => $stale->id,
+                                'nip' => $stale->nip,
+                                'name' => $stale->name,
+                            ]);
+                        } catch (\Exception $e) {
+                            $totals['errors']++;
+                            Log::error('Error deleting stale pegawai', [
+                                'id' => $stale->id,
+                                'nip' => $stale->nip,
+                                'error' => $e->getMessage(),
+                            ]);
+                        }
+                    }
+                });
+            }
 
             $this->info("Fetched {$totalRecords} records total");
             $this->info("Synced: {$totals['synced']} records (Inserted: {$totals['inserted']}, Updated: {$totals['updated']}, Deleted: {$totals['deleted']}, Errors: {$totals['errors']})");
@@ -268,7 +308,7 @@ class SyncPegawai extends Command
                         'golongan' => $item['gol_akhir'] ?? ($profileJson['golRuangAkhir'] ?? null),
                         'role' => $item['status_pegawai'] ?? ($profileJson['statusPegawai'] ?? ($pegawai?->role)),
                         'json' => $profileJson,
-                        'avatar' => $item['avatar'] ?? null,
+                        'avatar' => $item['foto_thumb_url'] ?? null,
                         'riwayat_pendidikan' => $extracted['riwayat_pendidikan'],
                         'riwayat_skp' => $extracted['riwayat_skp'],
                         'riwayat_hukdis' => $extracted['riwayat_hukdis'],

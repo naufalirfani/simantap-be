@@ -97,6 +97,7 @@ class PenilaianController extends Controller
                 $raw        = $request->input('nip');
                 $filterNips = is_array($raw) ? array_map('strval', $raw) : [strval($raw)];
             }
+            $dbOnly = $request->boolean('db_only', false);
 
             $baseQuery = fn() => $filterNips !== null
                 ? Pegawai::whereIn('nip', $filterNips)
@@ -230,6 +231,7 @@ class PenilaianController extends Controller
                 $raw        = $request->input('nip');
                 $filterNips = is_array($raw) ? array_map('strval', $raw) : [strval($raw)];
             }
+            $dbOnly = $request->boolean('db_only', false);
 
             // Insert sync session row so syncStatus can track current-session progress
             DB::table('penilaian_sync_sessions')->insert([
@@ -245,7 +247,7 @@ class PenilaianController extends Controller
                 'updated_at'          => now(),
             ]);
 
-            DispatchSyncPenilaianJob::dispatch($filterNips);
+            DispatchSyncPenilaianJob::dispatch($filterNips, $dbOnly);
 
             return response()->json([
                 'success' => true,

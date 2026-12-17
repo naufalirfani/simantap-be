@@ -14,7 +14,7 @@ use Illuminate\Validation\ValidationException;
 
 class KonselorPortalController extends Controller
 {
-    private const PEGAWAI_COLUMNS = 'id,pegawai_id,nip,name,email,unit_organisasi_name,jabatan_name,golongan,avatar,role';
+    private const PEGAWAI_COLUMNS = 'id,pegawai_id,nip,name,email,unit_organisasi_name,jabatan_name,golongan,avatar,role,jenis_jabatan_id';
 
     /**
      * Resolve the authenticated active counselor by NIP (X-User-Nip header or nip param).
@@ -736,5 +736,144 @@ class KonselorPortalController extends Controller
                 'error' => $e->getMessage(),
             ], Response::HTTP_INTERNAL_SERVER_ERROR);
         }
+    }
+
+    /**
+     * Upload or replace an attachment for a specific question when counselor answers.
+     */
+    public function uploadQuestionAttachment(Request $request, string $id, string $questionId)
+    {
+        $konselor = $this->resolveKonselor($request);
+        if (!$konselor) {
+            return $this->forbiddenResponse();
+        }
+
+        $konseling = Konseling::where('id', $id)
+            ->where('konselor_id', $konselor->id)
+            ->first();
+
+        if (!$konseling) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Pengajuan konseling tidak ditemukan atau bukan milik Anda.',
+            ], Response::HTTP_NOT_FOUND);
+        }
+
+        try {
+            $request->validate([
+                'attachment' => 'required|file|mimes:pdf,doc,docx,xls,xlsx,ppt,pptx,png,jpg,jpeg,webp,zip|max:10240',
+            ]);
+
+            $questions = $konseling->pertanyaan ?? [];
+            $foundIdx = null;
+            foreach ($questions as $idx => $q) {
+                if (($q['id'] ?? null) === $questionId) {
+                    $foundIdx = $idx;
+                    break;
+                }
+            }
+
+            if ($foundIdx === null) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Pertanyaan tidak ditemukan pada sesi konseling ini.',
+                ], Response::HTTP_NOT_FOUND);
+            }
+
+            $oldPath = $questions[$foundIdx]['attachment_path'] ?? null;
+            if ($oldPath && Storage::disk('local')->exists($oldPath)) {
+                Storage::disk('local')->delete($oldPath);
+            }
+
+            $file = $request->file('attachment');
+            $path = $file->store("konseling-question-attachments/{$konseling->id}", 'local');
+
+            $questions[$foundIdx]['attachment_path'] = $path;
+            $questions[$foundIdx]['attachment_filename'] = $file->getClientOriginalName();
+            $questions[$foundIdx]['attachment_size'] = $file->getSize();
+            $questions[$foundIdx]['attachment_type'] = $file->getMimeType();
+
+            $konseling->pertanyaan = $questions;
+            $konseling->save();
+            $konseling->load(['pegawai:' . self::PEGAWAI_COLUMNS]);
+
+            return response()->json([
+                'success' => true,
+                'data' => $konseling,
+                'message' => 'Lampiran jawaban berhasil diunggah.',
+            ], Response::HTTP_OK);
+        } catch (ValidationException $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Validasi lampiran gagal',
+                'errors' => $e->errors(),
+            ], Response::HTTP_UNPROCESSABLE_ENTITY);
+        } catch (\Throwable $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Gagal mengunggah lampiran jawaban',
+                'error' => $e->getMessage(),
+            ], Response::HTTP_INTERNAL_SERVER_ERROR);
+        }
+    }
+
+    /**
+     * Delete an attachment for a specific question.
+     */
+    public function deleteQuestionAttachment(Request $request, string $id, string $questionId)
+    {
+        $konselor = $this->resolveKonselor($request);
+        if (!$konselor) {
+            return $this->forbiddenResponse();
+        }
+
+        $konseling = Konseling::where('id', $id)
+            ->where('konselor_id', $konselor->id)
+            ->first();
+
+        if (!$konseling) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Pengajuan konseling tidak ditemukan atau bukan milik Anda.',
+            ], Response::HTTP_NOT_FOUND);
+        }
+
+        $questions = $konseling->pertanyaan ?? [];
+        $foundIdx = null;
+        foreach ($questions as $idx => $q) {
+            if (($q['id'] ?? null) === $questionId) {
+                $foundIdx = $idx;
+                break;
+            }
+        }
+
+        if ($foundIdx === null) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Pertanyaan tidak ditemukan.',
+            ], Response::HTTP_NOT_FOUND);
+        }
+
+        $oldPath = $questions[$foundIdx]['attachment_path'] ?? null;
+        if ($oldPath && Storage::disk('local')->exists($oldPath)) {
+            Storage::disk('local')->delete($oldPath);
+        }
+
+        unset(
+            $questions[$foundIdx]['attachment_path'],
+            $questions[$foundIdx]['attachment_filename'],
+            $questions[$foundIdx]['attachment_size'],
+            $questions[$foundIdx]['attachment_type']
+        );
+
+        $konseling->pertanyaan = $questions;
+        $konseling->save();
+        $konseling->load(['pegawai:' . self::PEGAWAI_COLUMNS]);
+
+        return response()->json([
+            'success' => true,
+            'data' => $konseling,
+            'message' => 'Lampiran jawaban berhasil dihapus.',
+        ], Response::HTTP_OK);
     }
 }

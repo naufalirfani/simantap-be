@@ -21,7 +21,7 @@ use Illuminate\Validation\ValidationException;
 
 class KonselingController extends Controller
 {
-    private const PEGAWAI_COLUMNS = 'id,pegawai_id,nip,name,email,unit_organisasi_name,jabatan_name,golongan,avatar,role';
+    private const PEGAWAI_COLUMNS = 'id,pegawai_id,nip,name,email,unit_organisasi_name,jabatan_name,golongan,avatar,role,jenis_jabatan_id';
 
     /**
      * Walk up peta_jabatan hierarchy to find the employee's Eselon II or Kantor Daerah unit.
@@ -615,5 +615,49 @@ class KonselingController extends Controller
                 'updated_at' => $konseling->formulir_diagnosa_updated_at,
             ],
         ], Response::HTTP_OK);
+    }
+
+    /**
+     * Download or preview a counselor's attachment for a specific question.
+     */
+    public function downloadQuestionAttachment(string $id, string $questionId)
+    {
+        $konseling = Konseling::find($id);
+        if (!$konseling) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Data konseling tidak ditemukan',
+            ], Response::HTTP_NOT_FOUND);
+        }
+
+        $questions = $konseling->pertanyaan ?? [];
+        $matched = null;
+        foreach ($questions as $q) {
+            if (($q['id'] ?? null) === $questionId) {
+                $matched = $q;
+                break;
+            }
+        }
+
+        if (!$matched || empty($matched['attachment_path'])) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Lampiran pertanyaan tidak ditemukan',
+            ], Response::HTTP_NOT_FOUND);
+        }
+
+        if (!Storage::disk('local')->exists($matched['attachment_path'])) {
+            return response()->json([
+                'success' => false,
+                'message' => 'File lampiran tidak ditemukan di server',
+            ], Response::HTTP_NOT_FOUND);
+        }
+
+        $fullPath = Storage::disk('local')->path($matched['attachment_path']);
+        $filename = $matched['attachment_filename'] ?: basename($fullPath);
+
+        return response()->file($fullPath, [
+            'Content-Disposition' => 'inline; filename="' . $filename . '"',
+        ]);
     }
 }
