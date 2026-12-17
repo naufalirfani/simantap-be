@@ -876,4 +876,103 @@ class KonselorPortalController extends Controller
             'message' => 'Lampiran jawaban berhasil dihapus.',
         ], Response::HTTP_OK);
     }
+
+    /**
+     * Upload or replace an attachment for counselor's notes / summary.
+     */
+    public function uploadCatatanAttachment(Request $request, string $id)
+    {
+        $konselor = $this->resolveKonselor($request);
+        if (!$konselor) {
+            return $this->forbiddenResponse();
+        }
+
+        $konseling = Konseling::where('id', $id)
+            ->where('konselor_id', $konselor->id)
+            ->first();
+
+        if (!$konseling) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Pengajuan konseling tidak ditemukan atau bukan milik Anda.',
+            ], Response::HTTP_NOT_FOUND);
+        }
+
+        try {
+            $request->validate([
+                'attachment' => 'required|file|mimes:pdf,doc,docx,xls,xlsx,ppt,pptx,png,jpg,jpeg,webp,zip|max:10240',
+            ]);
+
+            if ($konseling->catatan_attachment_path && Storage::disk('local')->exists($konseling->catatan_attachment_path)) {
+                Storage::disk('local')->delete($konseling->catatan_attachment_path);
+            }
+
+            $file = $request->file('attachment');
+            $path = $file->store("konseling-catatan-attachments/{$konseling->id}", 'local');
+
+            $konseling->catatan_attachment_path = $path;
+            $konseling->catatan_attachment_filename = $file->getClientOriginalName();
+            $konseling->catatan_attachment_size = $file->getSize();
+            $konseling->catatan_attachment_type = $file->getMimeType();
+            $konseling->save();
+            $konseling->load(['pegawai:' . self::PEGAWAI_COLUMNS]);
+
+            return response()->json([
+                'success' => true,
+                'data' => $konseling,
+                'message' => 'Lampiran catatan konselor berhasil diunggah.',
+            ], Response::HTTP_OK);
+        } catch (ValidationException $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Validasi lampiran gagal',
+                'errors' => $e->errors(),
+            ], Response::HTTP_UNPROCESSABLE_ENTITY);
+        } catch (\Throwable $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Gagal mengunggah lampiran catatan konselor',
+                'error' => $e->getMessage(),
+            ], Response::HTTP_INTERNAL_SERVER_ERROR);
+        }
+    }
+
+    /**
+     * Delete counselor's note attachment.
+     */
+    public function deleteCatatanAttachment(Request $request, string $id)
+    {
+        $konselor = $this->resolveKonselor($request);
+        if (!$konselor) {
+            return $this->forbiddenResponse();
+        }
+
+        $konseling = Konseling::where('id', $id)
+            ->where('konselor_id', $konselor->id)
+            ->first();
+
+        if (!$konseling) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Pengajuan konseling tidak ditemukan atau bukan milik Anda.',
+            ], Response::HTTP_NOT_FOUND);
+        }
+
+        if ($konseling->catatan_attachment_path && Storage::disk('local')->exists($konseling->catatan_attachment_path)) {
+            Storage::disk('local')->delete($konseling->catatan_attachment_path);
+        }
+
+        $konseling->catatan_attachment_path = null;
+        $konseling->catatan_attachment_filename = null;
+        $konseling->catatan_attachment_size = null;
+        $konseling->catatan_attachment_type = null;
+        $konseling->save();
+        $konseling->load(['pegawai:' . self::PEGAWAI_COLUMNS]);
+
+        return response()->json([
+            'success' => true,
+            'data' => $konseling,
+            'message' => 'Lampiran catatan konselor berhasil dihapus.',
+        ], Response::HTTP_OK);
+    }
 }

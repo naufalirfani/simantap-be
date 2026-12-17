@@ -660,4 +660,32 @@ class KonselingController extends Controller
             'Content-Disposition' => 'inline; filename="' . $filename . '"',
         ]);
     }
+
+    /**
+     * Download or preview counselor's note attachment.
+     */
+    public function downloadCatatanAttachment(string $id)
+    {
+        $konseling = Konseling::find($id);
+        if (!$konseling || empty($konseling->catatan_attachment_path)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Lampiran catatan konselor tidak ditemukan',
+            ], Response::HTTP_NOT_FOUND);
+        }
+
+        if (!Storage::disk('local')->exists($konseling->catatan_attachment_path)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'File lampiran tidak ditemukan di server',
+            ], Response::HTTP_NOT_FOUND);
+        }
+
+        $fullPath = Storage::disk('local')->path($konseling->catatan_attachment_path);
+        $filename = $konseling->catatan_attachment_filename ?: basename($fullPath);
+
+        return response()->file($fullPath, [
+            'Content-Disposition' => 'inline; filename="' . $filename . '"',
+        ]);
+    }
 }

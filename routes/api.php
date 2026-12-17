@@ -152,6 +152,8 @@ Route::middleware(['log.api.requests', 'verify.api.token', 'whitelist.ip'])->gro
     Route::post('konselor-portal/konselings/{id}/diagnosa', [KonselorPortalController::class, 'saveFormulirDiagnosa']);
     Route::post('konselor-portal/konselings/{id}/questions/{question_id}/attachment', [KonselorPortalController::class, 'uploadQuestionAttachment']);
     Route::delete('konselor-portal/konselings/{id}/questions/{question_id}/attachment', [KonselorPortalController::class, 'deleteQuestionAttachment']);
+    Route::post('konselor-portal/konselings/{id}/catatan-attachment', [KonselorPortalController::class, 'uploadCatatanAttachment']);
+    Route::delete('konselor-portal/konselings/{id}/catatan-attachment', [KonselorPortalController::class, 'deleteCatatanAttachment']);
 
     // Konseling Employee & Admin Routes
     Route::get('konselings', [KonselingController::class, 'adminIndex']);
@@ -160,6 +162,7 @@ Route::middleware(['log.api.requests', 'verify.api.token', 'whitelist.ip'])->gro
     Route::get('konselings/{id}/rekaman', [KonselingController::class, 'downloadRekaman']);
     Route::get('konselings/{id}/diagnosa', [KonselingController::class, 'getDiagnosa']);
     Route::get('konselings/{id}/questions/{question_id}/attachment', [KonselingController::class, 'downloadQuestionAttachment']);
+    Route::get('konselings/{id}/catatan-attachment', [KonselingController::class, 'downloadCatatanAttachment']);
     Route::post('konselings', [KonselingController::class, 'store']);
     Route::delete('konselings/{id}', [KonselingController::class, 'destroy']);
 });

@@ -77,6 +77,12 @@ class KonselorController extends Controller
                 'unitKerjas' => function ($q) {
                     $q->orderBy('kategori')->orderBy('unit_kerja');
                 },
+                'jadwals' => function ($q) {
+                    $q->where('is_active', true)->orderBy('hari')->orderBy('jam_mulai');
+                },
+                'unavailableDates' => function ($q) {
+                    $q->where('tanggal', '>=', now()->toDateString())->orderBy('tanggal')->orderBy('jam_mulai');
+                },
             ]);
 
             if ($request->filled('status') && in_array($request->get('status'), ['aktif', 'nonaktif'], true)) {

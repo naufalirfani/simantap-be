@@ -26,8 +26,12 @@ class PengajuanPenilaianController extends Controller
             $withPagination = $request->boolean('with_pagination', true);
             $withJoin = $request->boolean('with_join', false);
 
-            // Get the relations to eager load (default: none)
-            $relations = ['pegawai', 'subindikator', 'instrumen'];
+            // Eager load only lightweight pegawai columns (avoid huge json/riwayat_* columns)
+            $relations = [
+                'pegawai:id,pegawai_id,nip,name,email,unit_organisasi_name,jabatan_name,jenis_jabatan,jenis_jabatan_id,peta_jabatan_id,golongan,role',
+                'subindikator',
+                'instrumen',
+            ];
   
             $query = PengajuanPenilaian::query();
             if (!empty($withJoin)) {
