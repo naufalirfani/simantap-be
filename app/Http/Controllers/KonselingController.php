@@ -372,7 +372,7 @@ class KonselingController extends Controller
                 'pertanyaan' => 'nullable|array',
                 'pertanyaan.*' => 'required|string|max:1000',
                 'subindikator_ids' => 'nullable|array',
-                'subindikator_ids.*' => 'required|uuid|exists:sub_indikators,id',
+                'subindikator_ids.*' => 'required|uuid|exists:subindikators,id',
             ]);
 
             // Enforce 1 active counseling per employee until Selesai / Ditolak / Dibatalkan
