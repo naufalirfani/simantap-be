@@ -129,6 +129,7 @@ class Konseling extends Model
         ];
 
         $penilaianData = [];
+        $riwayatData = [];
         $standarBySub = [];
         $standarTargetLabel = '';
 
@@ -136,6 +137,8 @@ class Konseling extends Model
             $jenisJabatanId = $pegawai->jenis_jabatan_id ?: Pegawai::where('id', $pegawai->id)->value('jenis_jabatan_id');
             $penilaianRecord = $pegawai->penilaian ?: Penilaian::where('pegawai_id', $pegawai->id)->latest('updated_at')->first();
             $penilaianData = $penilaianRecord?->penilaian ?? [];
+            $latestRiwayat = RiwayatAsesmen::where('pegawai_id', $pegawai->id)->latest('created_at')->first();
+            $riwayatData = is_array($latestRiwayat?->data_asesmen) ? $latestRiwayat->data_asesmen : [];
 
             if ($jenisJabatanId) {
                 $standarBySub = StandarKompetensiMsk::where('jenis_jabatan_id', $jenisJabatanId)
@@ -152,25 +155,36 @@ class Konseling extends Model
             }
         }
 
+        $extractSubNilai = static function ($stored): float {
+            if ($stored === null) {
+                return 0.0;
+            }
+            if (is_array($stored)) {
+                $v = $stored['nilai'] ?? $stored['hasil'] ?? 0;
+                return is_numeric($v) ? (float) $v : 0.0;
+            }
+            return is_numeric($stored) ? (float) $stored : 0.0;
+        };
+
         $potensiScores = [];
         foreach ($potensiMap as $no => $item) {
-            $raw = $penilaianData[$item['sub_id']]['nilai'] ?? 0;
+            $stored = $riwayatData[$item['sub_id']] ?? ($penilaianData[$item['sub_id']] ?? null);
             $potensiScores[] = [
                 'no' => $no,
                 'atribut' => $item['atribut'],
-                'skor' => is_numeric($raw) ? (float) $raw : 0,
+                'skor' => $extractSubNilai($stored),
             ];
         }
 
         $kompetensiScores = [];
         foreach ($kompetensiMap as $no => $item) {
-            $rawCap = $penilaianData[$item['sub_id']]['nilai'] ?? 0;
-            $rawStd = $standarBySub[$item['sub_id']] ?? 0;
+            $stored = $riwayatData[$item['sub_id']] ?? ($penilaianData[$item['sub_id']] ?? null);
+            $rawStd = $standarBySub[$item['sub_id']] ?? 5;
             $kompetensiScores[] = [
                 'no' => $no,
                 'domain' => $item['domain'],
-                'standar_level' => is_numeric($rawStd) ? (float) $rawStd : 0,
-                'capaian_aktual' => is_numeric($rawCap) ? (float) $rawCap : 0,
+                'standar_level' => is_numeric($rawStd) ? (float) $rawStd : 5.0,
+                'capaian_aktual' => $extractSubNilai($stored),
             ];
         }
 
