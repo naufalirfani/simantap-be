@@ -30,6 +30,9 @@ Route::middleware(['log.api.requests', 'verify.api.token', 'whitelist.ip'])->pos
 Route::middleware(['log.api.requests', 'verify.api.token', 'whitelist.ip'])->post('admin/logout', [AuthController::class, 'logout']);
 Route::middleware(['log.api.requests', 'verify.api.token', 'whitelist.ip'])->post('admin/verify', [AuthController::class, 'verify']);
 
+// Public proxy for employee photo (<img> tags cannot send X-API-TOKEN)
+Route::get('pegawai/{nip}/foto', [PegawaiController::class, 'foto']);
+
 // Apply API token, logging and IP whitelist middleware to all API routes
 Route::middleware(['log.api.requests', 'verify.api.token', 'whitelist.ip'])->group(function () {
 

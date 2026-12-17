@@ -1273,4 +1273,100 @@ class PegawaiController extends Controller
 
         return $map[$clean] ?? 0;
     }
+
+    /**
+     * Proxy employee photo from OKK API with Cross-Origin-Resource-Policy: cross-origin
+     * so <img> tags across origins can render it reliably.
+     */
+    public function foto(Request $request, string $nip)
+    {
+        $size = preg_replace('/[^a-zA-Z0-9_-]/', '', (string) $request->query('size', 'thumb')) ?: 'thumb';
+        $ver = preg_replace('/[^a-zA-Z0-9_-]/', '', (string) $request->query('v', '')) ?: Pegawai::getFotoCacheVersion();
+        $etag = "\"{$nip}-{$size}-{$ver}\"";
+
+        if ($request->header('If-None-Match') === $etag) {
+            return response('', 304)
+                ->header('ETag', $etag)
+                ->header('Cache-Control', 'public, max-age=31536000, immutable')
+                ->header('Cross-Origin-Resource-Policy', 'cross-origin')
+                ->header('Access-Control-Allow-Origin', '*');
+        }
+
+        // 1. Serve directly from local storage if already synced
+        $disk = \Illuminate\Support\Facades\Storage::disk('public');
+        $mimeMap = [
+            'webp' => 'image/webp',
+            'jpg'  => 'image/jpeg',
+            'jpeg' => 'image/jpeg',
+            'png'  => 'image/png',
+        ];
+        foreach ($mimeMap as $ext => $mime) {
+            $relPath = "pegawai-foto/{$nip}.{$ext}";
+            if ($disk->exists($relPath)) {
+                return response()->file($disk->path($relPath), [
+                    'Content-Type' => $mime,
+                    'ETag' => $etag,
+                    'Cross-Origin-Resource-Policy' => 'cross-origin',
+                    'Access-Control-Allow-Origin' => '*',
+                    'Cache-Control' => 'public, max-age=31536000, immutable',
+                ]);
+            }
+        }
+
+        // 2. Fallback: decode inline base64 or fetch once from OKK and save to local storage
+        $pegawai = Pegawai::where('nip', $nip)->first();
+        $rawAvatar = $pegawai?->getRawOriginal('avatar');
+
+        if (is_string($rawAvatar) && preg_match('/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/', $rawAvatar, $m)) {
+            $bytes = base64_decode($m[2], true);
+            if ($bytes !== false) {
+                return response($bytes, 200)
+                    ->header('Content-Type', $m[1])
+                    ->header('ETag', $etag)
+                    ->header('Cross-Origin-Resource-Policy', 'cross-origin')
+                    ->header('Access-Control-Allow-Origin', '*')
+                    ->header('Cache-Control', 'public, max-age=31536000, immutable');
+            }
+        }
+
+        $baseUrl = rtrim((string) (config('services.okk.base_url') ?: env('OKK_API_BASE_URL', 'https://okk.dpd.go.id/apps-peta')), '/');
+        $targetUrl = (is_string($rawAvatar) && str_starts_with($rawAvatar, 'http'))
+            ? $rawAvatar
+            : "{$baseUrl}/api-peta/foto/{$nip}?size={$size}";
+
+        try {
+            $token = (string) (config('services.okk.token') ?: env('OKK_API_TOKEN', ''));
+            $headers = ['Accept' => 'image/*'];
+            if ($token !== '') {
+                $headers['x-api-token'] = $token;
+            }
+
+            $resp = \Illuminate\Support\Facades\Http::withHeaders($headers)
+                ->withOptions(['verify' => false])
+                ->timeout(15)
+                ->get($targetUrl);
+
+            if ($resp->successful() && strlen($resp->body()) > 0) {
+                $ct = strtolower((string) ($resp->header('Content-Type') ?: 'image/webp'));
+                $ext = str_contains($ct, 'png')
+                    ? 'png'
+                    : (str_contains($ct, 'jpeg') || str_contains($ct, 'jpg') ? 'jpg' : 'webp');
+                $relPath = "pegawai-foto/{$nip}.{$ext}";
+                $disk->put($relPath, $resp->body());
+
+                return response()->file($disk->path($relPath), [
+                    'Content-Type' => $mimeMap[$ext] ?? 'image/webp',
+                    'ETag' => $etag,
+                    'Cross-Origin-Resource-Policy' => 'cross-origin',
+                    'Access-Control-Allow-Origin' => '*',
+                    'Cache-Control' => 'public, max-age=31536000, immutable',
+                ]);
+            }
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning("Proxy foto gagal untuk NIP {$nip}: " . $e->getMessage());
+        }
+
+        return response()->json(['success' => false, 'message' => 'Foto tidak ditemukan'], 404)
+            ->header('Cross-Origin-Resource-Policy', 'cross-origin');
+    }
 }

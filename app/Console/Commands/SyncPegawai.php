@@ -9,9 +9,11 @@ use App\Models\Penilaian;
 use App\Models\PetaJabatan;
 use App\Services\PenilaianSyncService;
 use Illuminate\Console\Command;
+use Illuminate\Http\Client\Pool;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
 class SyncPegawai extends Command
@@ -139,6 +141,7 @@ class SyncPegawai extends Command
                 }
 
                 $this->syncToDatabase($pageItems, $jenisJabatanMap, $petaJabatanMap, $totals);
+                $this->syncPagePhotos($pageItems);
                 unset($pageItems);
                 if (function_exists('gc_collect_cycles')) {
                     gc_collect_cycles();
@@ -161,6 +164,11 @@ class SyncPegawai extends Command
                                 Penilaian::where('pegawai_id', $stale->id)->delete();
                                 $stale->delete();
                             });
+                            if ($staleNip !== '') {
+                                foreach (['webp', 'jpg', 'jpeg', 'png'] as $ext) {
+                                    Storage::disk('public')->delete("pegawai-foto/{$staleNip}.{$ext}");
+                                }
+                            }
                             $totals['deleted']++;
                             Log::info('Deleted stale pegawai not found in OKK API (retired/mutated)', [
                                 'id' => $stale->id,
@@ -183,6 +191,7 @@ class SyncPegawai extends Command
             $this->info("Synced: {$totals['synced']} records (Inserted: {$totals['inserted']}, Updated: {$totals['updated']}, Deleted: {$totals['deleted']}, Errors: {$totals['errors']})");
             Log::info('Database sync completed', $totals);
             (new StatistikController())->sync();
+            Pegawai::bumpFotoCacheVersion();
             $this->info('Synchronization completed successfully!');
             Log::info('Pegawai sync completed successfully');
             return Command::SUCCESS;
@@ -442,5 +451,70 @@ class SyncPegawai extends Command
         }
 
         return null;
+    }
+
+    /**
+     * Download and replace employee photos in local public storage concurrently in batches of 20.
+     */
+    private function syncPagePhotos(array $pageItems): void
+    {
+        $targets = [];
+        foreach ($pageItems as $item) {
+            $nip = trim((string) ($item['nip'] ?? ''));
+            $url = trim((string) ($item['foto_thumb_url'] ?? ''));
+            if ($nip !== '' && $url !== '' && str_starts_with($url, 'http')) {
+                $targets[$nip] = $url;
+            }
+        }
+
+        if (empty($targets)) {
+            return;
+        }
+
+        $token = (string) (config('services.okk.token') ?: env('OKK_API_TOKEN', ''));
+
+        foreach (array_chunk($targets, 20, true) as $chunk) {
+            try {
+                $responses = Http::pool(function (Pool $pool) use ($chunk, $token) {
+                    foreach ($chunk as $nip => $url) {
+                        $headers = ['Accept' => 'image/*'];
+                        if ($token !== '') {
+                            $headers['x-api-token'] = $token;
+                        }
+                        $pool->as((string) $nip)
+                            ->withHeaders($headers)
+                            ->withOptions(['verify' => false])
+                            ->timeout(15)
+                            ->get($url);
+                    }
+                });
+
+                foreach ($chunk as $nip => $url) {
+                    $resp = $responses[(string) $nip] ?? null;
+                    if (!$resp || $resp instanceof \Throwable || !$resp->successful()) {
+                        continue;
+                    }
+                    $body = $resp->body();
+                    if ($body === '') {
+                        continue;
+                    }
+
+                    $ct = strtolower((string) $resp->header('Content-Type'));
+                    $ext = str_contains($ct, 'png')
+                        ? 'png'
+                        : (str_contains($ct, 'jpeg') || str_contains($ct, 'jpg') ? 'jpg' : 'webp');
+
+                    foreach (['webp', 'jpg', 'jpeg', 'png'] as $oldExt) {
+                        if ($oldExt !== $ext) {
+                            Storage::disk('public')->delete("pegawai-foto/{$nip}.{$oldExt}");
+                        }
+                    }
+
+                    Storage::disk('public')->put("pegawai-foto/{$nip}.{$ext}", $body);
+                }
+            } catch (\Throwable $e) {
+                Log::warning('Batch download foto pegawai gagal: ' . $e->getMessage());
+            }
+        }
     }
 }
