@@ -2173,8 +2173,11 @@ class PenilaianSyncService
                 continue;
             }
 
-            // Kesesuaian Bidang Ilmu: default value 50
-            if (stripos($name, 'Kesesuaian Bidang Ilmu') !== false) {
+            // Kesesuaian Bidang Ilmu / Kesesuaian Pendidikan dengan Jabatan Target: default value 100
+            if (
+                stripos($name, 'Kesesuaian Bidang Ilmu') !== false ||
+                stripos($name, 'Kesesuaian Pendidikan') !== false
+            ) {
                 $kesesuaianPendidikanIds[] = $id;
 
                 continue;
