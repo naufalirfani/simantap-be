@@ -6,6 +6,8 @@ use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
+use Ramsey\Uuid\Uuid;
 
 class SyncPetaJabatan extends Command
 {
@@ -31,29 +33,17 @@ class SyncPetaJabatan extends Command
         $this->info('Starting peta jabatan synchronization...');
 
         try {
-            // Step 1: Login to get access token
-            $loginResponse = $this->login();
+            // Step 1: Fetch peta jabatan data from OKK API
+            $petaJabatanData = $this->fetchPetaJabatan();
 
-            if (!$loginResponse) {
-                $this->error('Failed to login to external API');
-                return Command::FAILURE;
-            }
-
-            $accessToken = $loginResponse['access_token'];
-            $masked = substr($accessToken, 0, 8) . '...' . substr($accessToken, -8);
-            $this->info('Successfully obtained access token: ' . $masked);
-
-            // Step 2: Fetch peta jabatan data
-            $petaJabatanData = $this->fetchPetaJabatan($accessToken);
-
-            if (!$petaJabatanData) {
+            if ($petaJabatanData === null) {
                 $this->error('Failed to fetch peta jabatan data');
                 return Command::FAILURE;
             }
 
             $this->info('Fetched ' . count($petaJabatanData) . ' records');
 
-            // Step 3: Sync data to database
+            // Step 2: Sync data to database
             $this->syncToDatabase($petaJabatanData);
 
             $this->info('Synchronization completed successfully!');
@@ -69,75 +59,41 @@ class SyncPetaJabatan extends Command
     }
 
     /**
-     * Login to external API
+     * Fetch peta jabatan data from OKK API.
      */
-    private function login(): ?array
+    private function fetchPetaJabatan(): ?array
     {
-        $apiUrl = config('services.anjab.url', env('ANJAB_API_URL'));
-        $email = config('services.anjab.email', env('ANJAB_API_EMAIL'));
-        $password = config('services.anjab.password', env('ANJAB_API_PASSWORD'));
+        $baseUrl = rtrim((string) (config('services.okk.base_url') ?: env('OKK_API_BASE_URL', 'https://okk.dpd.go.id/apps-peta')), '/');
+        $token = (string) (config('services.okk.token') ?: env('OKK_API_TOKEN', ''));
 
-        if (!$email || !$password) {
-            $this->error('API credentials not configured. Please set ANJAB_API_EMAIL and ANJAB_API_PASSWORD in .env');
+        if ($token === '') {
+            $this->error('OKK_API_TOKEN not configured in .env');
+            Log::error('Peta Jabatan sync: OKK_API_TOKEN not configured');
             return null;
         }
 
         try {
             /** @var \Illuminate\Http\Client\Response $response */
             $response = Http::withoutVerifying()
-                ->post("{$apiUrl}/api/auth/login", [
-                    'email' => $email,
-                    'password' => $password,
+                ->withHeaders([
+                    'Accept' => 'application/json',
+                    'x-api-token' => $token,
+                ])
+                ->timeout(60)
+                ->get("{$baseUrl}/api-peta/v1/peta-jabatan", [
+                    'mode' => 'st',
                 ]);
-
-            if ($response->successful() && $response->json('ok')) {
-                return $response->json();
-            }
-
-            $this->error('Login failed: ' . $response->body());
-            Log::error('Peta Jabatan login failed', [
-                'status' => $response->status(),
-                'body' => $response->body(),
-                'headers' => $response->headers(),
-            ]);
-            return null;
-
-        } catch (\Exception $e) {
-            $this->error('Login request failed: ' . $e->getMessage());
-            Log::error('Peta Jabatan login exception', [
-                'message' => $e->getMessage(),
-                'trace' => $e->getTraceAsString(),
-            ]);
-            return null;
-        }
-    }
-
-    /**
-     * Fetch peta jabatan data from external API
-     */
-    private function fetchPetaJabatan(string $accessToken): ?array
-    {
-        $apiUrl = config('services.anjab.url', env('ANJAB_API_URL'));
-
-        try {
-            $this->info('Using Authorization: Bearer ' . substr($accessToken,0,6) . '...' );
-            /** @var \Illuminate\Http\Client\Response $response */
-            $response = Http::withoutVerifying()
-                ->withToken($accessToken)
-                ->withHeaders(['Accept' => 'application/json'])
-                ->timeout(15)
-                ->get("{$apiUrl}/api/peta-jabatan");
 
             if ($response->successful()) {
                 $json = $response->json();
-                if (is_array($json)) {
-                    return $json;
+                if (is_array($json) && ($json['success'] ?? false) === true && is_array($json['data'] ?? null)) {
+                    return $json['data'];
                 }
 
                 $body = $response->body();
-                $this->error('Fetch succeeded but response is not an array');
+                $this->error('Fetch succeeded but response format is invalid');
                 Log::warning('Peta Jabatan fetch invalid JSON', [
-                    'body' => $body,
+                    'body' => substr($body, 0, 2000),
                     'headers' => $response->headers(),
                 ]);
                 $this->line('Response body (logged, truncated): ' . substr($body, 0, 200) . '...');
@@ -172,46 +128,56 @@ class SyncPetaJabatan extends Command
             $synced = 0;
             $updated = 0;
             $inserted = 0;
+            $deleted = 0;
+            $existingIds = DB::table('peta_jabatan')->pluck('id')->flip();
+            $syncedIds = [];
 
             $position = 0;
             foreach ($data as $item) {
                 $position++;
-                $exists = DB::table('peta_jabatan')
-                    ->where('id', $item['id'])
-                    ->exists();
+                $id = $this->normalizeUuid($item['id'] ?? null);
+                if ($id === null) {
+                    continue;
+                }
+                $exists = $existingIds->has($id);
 
-                $pejabatSt = is_array($item['pejabat_st'] ?? null) ? $item['pejabat_st'] : [];
-                $bezetting = isset($item['pejabat_st']) && is_array($item['pejabat_st'])
-                    ? count($item['pejabat_st'])
-                    : ($item['bezetting'] ?? 0);
+                $pejabat = $this->extractPejabat($item);
+                $bezetting = isset($item['terisi'])
+                    ? (int) $item['terisi']
+                    : count($pejabat);
+
+                $parentId = $this->normalizeUuid($item['parent_id'] ?? null);
+                $slug = trim((string) ($item['slug'] ?? ''));
+                $unitKerja = trim((string) ($item['id_unit_organisasi'] ?? $item['unit_kerja'] ?? ''));
+                $jenisJabatan = trim((string) ($item['jenis_jabatan'] ?? ''));
+                $rawJabatanId = trim((string) ($item['jabatan_id'] ?? ''));
+                $jabatanId = ($rawJabatanId !== '' && Str::isUuid($rawJabatanId)) ? $rawJabatanId : null;
+                $kelasJabatan = trim((string) ($item['kelas_jabatan'] ?? ''));
 
                 $dataToSync = [
-                    'id' => $item['id'],
-                    'parent_id' => $item['parent_id'],
-                    'nama_jabatan' => $item['nama_jabatan'],
-                    'slug' => $item['slug'] ?? null,
-                    'unit_kerja' => $item['unit_kerja'] ?? null,
-                    'level' => $item['level'] ?? 0,
+                    'id' => $id,
+                    'parent_id' => $parentId,
+                    'nama_jabatan' => $item['position_name'] ?? $item['nama_jabatan'] ?? '',
+                    'slug' => $slug !== '' ? $slug : null,
+                    'unit_kerja' => $unitKerja !== '' ? $unitKerja : null,
+                    'level' => (int) ($item['level'] ?? 0),
                     // Set order_index strictly according to response order (1-based)
                     'order_index' => $position,
                     'bezetting' => $bezetting,
-                    'kebutuhan_pegawai' => $item['kebutuhan_pegawai'] ?? 0,
-                    'is_pusat' => $item['is_pusat'] ?? false,
-                    'jenis_jabatan' => $item['jenis_jabatan'] ?? null,
-                    'jabatan_id' => $item['jabatan_id'] ?? null,
-                    'kelas_jabatan' => $item['kelas_jabatan'] ?? null,
-                    'pejabat' => json_encode(array_map(function ($p) {
-                        return [
-                            'nip' => $p['nip'] ?? null,
-                            'name' => $p['name'] ?? null,
-                        ];
-                    }, $pejabatSt)),
+                    'kebutuhan_pegawai' => (int) ($item['kebutuhan'] ?? $item['kebutuhan_pegawai'] ?? 0),
+                    'is_pusat' => isset($item['source'])
+                        ? strtolower(trim((string) $item['source'])) === 'pusat'
+                        : (bool) ($item['is_pusat'] ?? false),
+                    'jenis_jabatan' => $jenisJabatan !== '' ? $jenisJabatan : null,
+                    'jabatan_id' => $jabatanId,
+                    'kelas_jabatan' => $kelasJabatan !== '' ? $kelasJabatan : null,
+                    'pejabat' => json_encode($pejabat),
                     'updated_at' => now(),
                 ];
 
                 if ($exists) {
                     DB::table('peta_jabatan')
-                        ->where('id', $item['id'])
+                        ->where('id', $id)
                         ->update($dataToSync);
                     $updated++;
                 } else {
@@ -220,10 +186,74 @@ class SyncPetaJabatan extends Command
                     $inserted++;
                 }
 
+                $syncedIds[$id] = true;
                 $synced++;
             }
 
-            $this->info("Synced: {$synced} records (Inserted: {$inserted}, Updated: {$updated})");
+            if (! empty($syncedIds)) {
+                $staleIds = $existingIds->keys()->filter(fn ($existingId) => ! isset($syncedIds[$existingId]))->values()->all();
+                foreach (array_chunk($staleIds, 500) as $chunk) {
+                    $deleted += DB::table('peta_jabatan')->whereIn('id', $chunk)->delete();
+                }
+            }
+
+            $this->info("Synced: {$synced} records (Inserted: {$inserted}, Updated: {$updated}, Deleted: {$deleted})");
         });
+    }
+
+    /**
+     * Extract normalized pejabat array ([['nip' => ..., 'name' => ...]]) from a peta-jabatan item.
+     */
+    private function extractPejabat(array $item): array
+    {
+        $pejabat = [];
+        $seenNips = [];
+
+        $members = is_array($item['members'] ?? null) ? $item['members'] : [];
+        foreach ($members as $member) {
+            if (! is_array($member)) {
+                continue;
+            }
+            $nip = trim((string) ($member['nip'] ?? ''));
+            $name = trim((string) ($member['nama'] ?? $member['name'] ?? ''));
+            if ($nip === '' && $name === '') {
+                continue;
+            }
+            if ($nip !== '') {
+                $seenNips[$nip] = true;
+            }
+            $pejabat[] = [
+                'nip' => $nip !== '' ? $nip : null,
+                'name' => $name !== '' ? $name : null,
+            ];
+        }
+
+        $topNip = trim((string) ($item['nip'] ?? ''));
+        $topName = trim((string) ($item['nama'] ?? $item['name'] ?? ''));
+        if (($topNip !== '' || $topName !== '') && ($topNip === '' || ! isset($seenNips[$topNip]))) {
+            $pejabat[] = [
+                'nip' => $topNip !== '' ? $topNip : null,
+                'name' => $topName !== '' ? $topName : null,
+            ];
+        }
+
+        return $pejabat;
+    }
+
+    /**
+     * Ensure an identifier is a valid UUID string; deterministically hash non-UUID strings (e.g. st-pel-...) via UUID v5.
+     */
+    private function normalizeUuid(mixed $value): ?string
+    {
+        $trimmed = trim((string) ($value ?? ''));
+        if ($trimmed === '') {
+            return null;
+        }
+
+        if (Str::isUuid($trimmed)) {
+            return $trimmed;
+        }
+
+        return Uuid::uuid5(Uuid::NAMESPACE_OID, $trimmed)->toString();
     }
 }

@@ -8,6 +8,7 @@ use App\Models\Penilaian;
 use App\Models\RiwayatAsesmen;
 use App\Models\StandarKompetensiMsk;
 use App\Models\SubIndikator;
+use App\Services\KotakTalentaCutoffService;
 use App\Services\PenilaianSyncService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -292,6 +293,13 @@ class PenilaianController extends Controller
             ];
         }
 
+        if (KotakTalentaCutoffService::isCutoffPassed()) {
+            $this->updateRiwayatAsesmenForPenilaian($data['pegawai_id'], $penilaian);
+            return response()->json([
+                'message' => 'Batas waktu (cut-off) perhitungan nilai kotak talenta telah terlewati. Data riwayat diperbarui namun perhitungan nilai tetap terkunci.',
+            ], 422);
+        }
+
         $record = Penilaian::create([
             'pegawai_id' => $data['pegawai_id'],
             'penilaian' => $penilaian,
@@ -355,6 +363,14 @@ class PenilaianController extends Controller
                     'hasil' => round((float) ($entry['hasil'] ?? 0), 2),
                 ];
             }
+
+            if (KotakTalentaCutoffService::isCutoffPassed()) {
+                $this->updateRiwayatAsesmenForPenilaian($record->pegawai_id, $penilaian);
+                return response()->json([
+                    'message' => 'Batas waktu (cut-off) perhitungan nilai kotak talenta telah terlewati. Data riwayat diperbarui namun perhitungan nilai tetap terkunci.',
+                ], 422);
+            }
+
             $record->penilaian = $penilaian;
         }
         if (isset($data['pegawai_id'])) {
@@ -547,17 +563,19 @@ class PenilaianController extends Controller
                         $existing = null;
                     }
 
-                    if ($existing) {
-                        // Merge with existing penilaian data instead of replacing
-                        $existingPenilaian = is_array($existing->penilaian) ? $existing->penilaian : [];
-                        $existing->penilaian = array_merge($existingPenilaian, $penilaian);
-                        $existing->pegawai_id = $pegawai->id;
-                        $existing->save();
-                    } else {
-                        $rec = new Penilaian();
-                        $rec->pegawai_id = $pegawai->id;
-                        $rec->penilaian = $penilaian;
-                        $rec->save();
+                    if (! KotakTalentaCutoffService::isCutoffPassed()) {
+                        if ($existing) {
+                            // Merge with existing penilaian data instead of replacing
+                            $existingPenilaian = is_array($existing->penilaian) ? $existing->penilaian : [];
+                            $existing->penilaian = array_merge($existingPenilaian, $penilaian);
+                            $existing->pegawai_id = $pegawai->id;
+                            $existing->save();
+                        } else {
+                            $rec = new Penilaian();
+                            $rec->pegawai_id = $pegawai->id;
+                            $rec->penilaian = $penilaian;
+                            $rec->save();
+                        }
                     }
 
                     if ($isAsesmen) {
@@ -729,20 +747,22 @@ class PenilaianController extends Controller
                     $existing = null;
                 }
 
-                if ($existing) {
-                    // Merge with existing penilaian data instead of replacing
-                    $existingPenilaian = is_array($existing->penilaian) ? $existing->penilaian : [];
-                    $existing->penilaian = array_merge($existingPenilaian, $penilaian);
-                    $existing->pegawai_id = $pegawai->id;
-                    $existing->save();
-                } else {
-                    $rec = new Penilaian();
-                    $rec->pegawai_id = $pegawai->id;
-                    if ($userKey) {
-                        $rec->pegawai_user_id = $userKey;
+                if (! KotakTalentaCutoffService::isCutoffPassed()) {
+                    if ($existing) {
+                        // Merge with existing penilaian data instead of replacing
+                        $existingPenilaian = is_array($existing->penilaian) ? $existing->penilaian : [];
+                        $existing->penilaian = array_merge($existingPenilaian, $penilaian);
+                        $existing->pegawai_id = $pegawai->id;
+                        $existing->save();
+                    } else {
+                        $rec = new Penilaian();
+                        $rec->pegawai_id = $pegawai->id;
+                        if ($userKey) {
+                            $rec->pegawai_user_id = $userKey;
+                        }
+                        $rec->penilaian = $penilaian;
+                        $rec->save();
                     }
-                    $rec->penilaian = $penilaian;
-                    $rec->save();
                 }
 
                 if ($isAsesmen) {

@@ -1131,6 +1131,10 @@ class PenilaianSyncService
      */
     public function recalculateDiklatKepemimpinanForPegawai(Pegawai $pegawai, SubIndikator $subindikator): ?array
     {
+        if (KotakTalentaCutoffService::isCutoffPassed()) {
+            return null;
+        }
+
         $subindikator->loadMissing('instrumens');
         $instrumens = $subindikator->instrumens ?? collect();
         if ($instrumens->isEmpty()) {
@@ -2418,19 +2422,21 @@ class PenilaianSyncService
                     $newPen[$subId] = ['nilai' => round($nilai, 2), 'hasil' => round($hasil, 2)];
                 }
 
-                // Upsert
-                if ($rec) {
-                    if ($newPen !== $oldPen) {
-                        $rec->penilaian = $newPen;
-                        $rec->save();
+                // Upsert Penilaian only if cut-off has not passed
+                if (! KotakTalentaCutoffService::isCutoffPassed()) {
+                    if ($rec) {
+                        if ($newPen !== $oldPen) {
+                            $rec->penilaian = $newPen;
+                            $rec->save();
+                            $updated++;
+                        }
+                    } else {
+                        $nr = new Penilaian;
+                        $nr->pegawai_id = $pegawai->id;
+                        $nr->penilaian = $newPen;
+                        $nr->save();
                         $updated++;
                     }
-                } else {
-                    $nr = new Penilaian;
-                    $nr->pegawai_id = $pegawai->id;
-                    $nr->penilaian = $newPen;
-                    $nr->save();
-                    $updated++;
                 }
 
                 // Stamp last_sync_penilaian on every successful sync (regardless of whether data changed)

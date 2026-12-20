@@ -6,6 +6,8 @@ use App\Models\Konseling;
 use App\Models\Konselor;
 use App\Models\KonselorJadwal;
 use App\Models\KonselorUnavailableDate;
+use App\Models\Pegawai;
+use App\Models\PetaJabatan;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
@@ -590,8 +592,200 @@ class KonselorPortalController extends Controller
     }
 
     /**
+     * Collect all peta_jabatan IDs in the subtree rooted at the given IDs (BFS up to 12 levels).
+     * Also returns a map of [peta_jabatan_id => root_peta_jabatan_id].
+     */
+    private function collectSubtreeUnitMap(array $rootIds): array
+    {
+        $rootIds = array_values(array_unique(array_filter(array_map('strval', $rootIds))));
+        if (empty($rootIds)) {
+            return [];
+        }
+
+        $nodeToRoot = [];
+        foreach ($rootIds as $rid) {
+            $nodeToRoot[$rid] = $rid;
+        }
+
+        $frontier = $rootIds;
+        $depth = 0;
+
+        while (!empty($frontier) && $depth < 12) {
+            $children = PetaJabatan::whereIn('parent_id', $frontier)
+                ->get(['id', 'parent_id']);
+
+            if ($children->isEmpty()) {
+                break;
+            }
+
+            $nextFrontier = [];
+            foreach ($children as $child) {
+                $cid = (string) $child->id;
+                $pid = (string) $child->parent_id;
+                if (!isset($nodeToRoot[$cid])) {
+                    $nodeToRoot[$cid] = $nodeToRoot[$pid] ?? $pid;
+                    $nextFrontier[] = $cid;
+                }
+            }
+
+            $frontier = $nextFrontier;
+            $depth++;
+        }
+
+        return $nodeToRoot;
+    }
+
+    /**
+     * Check whether an employee belongs to any unit supervised by the given counselor.
+     */
+    private function isPegawaiInKonselorUnits(Konselor $konselor, Pegawai $pegawai): bool
+    {
+        $unitKerjas = $konselor->unitKerjas;
+        if ($unitKerjas->isEmpty()) {
+            return false;
+        }
+
+        $rootIds = $unitKerjas->pluck('peta_jabatan_id')->filter()->values()->all();
+        $nodeToRoot = $this->collectSubtreeUnitMap($rootIds);
+
+        if ($pegawai->peta_jabatan_id && isset($nodeToRoot[(string) $pegawai->peta_jabatan_id])) {
+            return true;
+        }
+
+        if ($pegawai->unit_organisasi_name) {
+            $pegUnitLower = mb_strtolower(trim((string) $pegawai->unit_organisasi_name));
+            foreach ($unitKerjas as $u) {
+                if (mb_strtolower(trim((string) $u->unit_kerja)) === $pegUnitLower) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * List all employees under the logged-in counselor's supervised unit(s).
+     */
+    public function getUnitPegawais(Request $request)
+    {
+        $konselor = $this->resolveKonselor($request);
+        if (!$konselor) {
+            return $this->forbiddenResponse();
+        }
+
+        $unitKerjas = $konselor->unitKerjas;
+        if ($unitKerjas->isEmpty()) {
+            return response()->json([
+                'success' => true,
+                'data' => [
+                    'pegawais' => [],
+                    'unit_kerjas' => [],
+                    'total' => 0,
+                ],
+            ], Response::HTTP_OK);
+        }
+
+        $filterUnitId = trim((string) $request->query('unit_id', ''));
+        $targetUnits = $filterUnitId !== ''
+            ? $unitKerjas->where('peta_jabatan_id', $filterUnitId)->values()
+            : $unitKerjas;
+
+        if ($targetUnits->isEmpty()) {
+            return response()->json([
+                'success' => true,
+                'data' => [
+                    'pegawais' => [],
+                    'unit_kerjas' => $unitKerjas->values(),
+                    'total' => 0,
+                ],
+            ], Response::HTTP_OK);
+        }
+
+        $rootIds = $targetUnits->pluck('peta_jabatan_id')->filter()->values()->all();
+        $nodeToRoot = $this->collectSubtreeUnitMap($rootIds);
+        $subtreeIds = array_keys($nodeToRoot);
+
+        $unitNameByRootId = [];
+        $unitNamesLower = [];
+        foreach ($targetUnits as $u) {
+            if ($u->peta_jabatan_id) {
+                $unitNameByRootId[(string) $u->peta_jabatan_id] = $u->unit_kerja;
+            }
+            if ($u->unit_kerja) {
+                $unitNamesLower[mb_strtolower(trim((string) $u->unit_kerja))] = $u->unit_kerja;
+            }
+        }
+
+        $query = Pegawai::with([
+            'penilaian:id,pegawai_id,kotak_talenta,nilai_potensial,nilai_kinerja',
+        ])->select([
+            'id',
+            'pegawai_id',
+            'nip',
+            'name',
+            'email',
+            'unit_organisasi_name',
+            'jabatan_name',
+            'golongan',
+            'avatar',
+            'peta_jabatan_id',
+        ]);
+
+        $query->where(function ($q) use ($subtreeIds, $unitNamesLower) {
+            if (!empty($subtreeIds)) {
+                $q->whereIn('peta_jabatan_id', $subtreeIds);
+            }
+            if (!empty($unitNamesLower)) {
+                $lowerKeys = array_keys($unitNamesLower);
+                $placeholders = implode(',', array_fill(0, count($lowerKeys), '?'));
+                $method = !empty($subtreeIds) ? 'orWhereRaw' : 'whereRaw';
+                $q->{$method}("LOWER(TRIM(unit_organisasi_name)) IN ({$placeholders})", $lowerKeys);
+            }
+        });
+
+        if ($request->filled('q')) {
+            $keyword = trim((string) $request->query('q'));
+            $query->where(function ($sub) use ($keyword) {
+                $sub->where('name', 'ilike', "%{$keyword}%")
+                    ->orWhere('nip', 'ilike', "%{$keyword}%")
+                    ->orWhere('jabatan_name', 'ilike', "%{$keyword}%")
+                    ->orWhere('unit_organisasi_name', 'ilike', "%{$keyword}%");
+            });
+        }
+
+        if ($request->filled('kotak_talenta')) {
+            $kotak = (int) $request->query('kotak_talenta');
+            if ($kotak >= 1 && $kotak <= 9) {
+                $query->whereHas('penilaian', fn ($p) => $p->where('kotak_talenta', $kotak));
+            }
+        }
+
+        $pegawais = $query->orderBy('name')->get()->map(function ($p) use ($nodeToRoot, $unitNameByRootId, $unitNamesLower) {
+            $rootId = $p->peta_jabatan_id ? ($nodeToRoot[(string) $p->peta_jabatan_id] ?? null) : null;
+            $assignedUnit = $rootId ? ($unitNameByRootId[$rootId] ?? null) : null;
+            if (!$assignedUnit && $p->unit_organisasi_name) {
+                $assignedUnit = $unitNamesLower[mb_strtolower(trim((string) $p->unit_organisasi_name))] ?? null;
+            }
+            $arr = $p->toArray();
+            $arr['assigned_unit'] = $assignedUnit;
+            return $arr;
+        });
+
+        return response()->json([
+            'success' => true,
+            'data' => [
+                'pegawais' => $pegawais,
+                'unit_kerjas' => $unitKerjas->values(),
+                'total' => $pegawais->count(),
+            ],
+        ], Response::HTTP_OK);
+    }
+
+    /**
      * Check if the logged-in counselor is allowed to view a specific employee's detail page.
-     * Allowed ONLY when there is an active counseling with status 'Diterima' for this counselor and employee NIP.
+     * Allowed when the employee belongs to the counselor's supervised unit(s) OR there is an active
+     * counseling with status 'Diajukan' or 'Diterima' for this counselor and employee NIP.
      */
     public function canViewPegawaiDetail(Request $request, string $pegawai_nip)
     {
@@ -607,10 +801,26 @@ class KonselorPortalController extends Controller
             ->whereHas('pegawai', fn ($q) => $q->where('nip', $pegawai_nip))
             ->first();
 
+        if ($konseling) {
+            return response()->json([
+                'success' => true,
+                'allowed' => true,
+                'reason' => 'konseling',
+                'konseling_id' => $konseling->id,
+            ], Response::HTTP_OK);
+        }
+
+        $targetPegawai = Pegawai::with('petaJabatan')
+            ->where('nip', $pegawai_nip)
+            ->first();
+
+        $inUnit = $targetPegawai ? $this->isPegawaiInKonselorUnits($konselor, $targetPegawai) : false;
+
         return response()->json([
             'success' => true,
-            'allowed' => (bool) $konseling,
-            'konseling_id' => $konseling?->id,
+            'allowed' => $inUnit,
+            'reason' => $inUnit ? 'unit_kerja' : null,
+            'konseling_id' => null,
         ], Response::HTTP_OK);
     }
 

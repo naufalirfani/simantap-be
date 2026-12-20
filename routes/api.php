@@ -7,6 +7,7 @@ use App\Http\Controllers\InstrumenController;
 use App\Http\Controllers\KonselingController;
 use App\Http\Controllers\KonselorController;
 use App\Http\Controllers\KonselorPortalController;
+use App\Http\Controllers\KotakTalentaCutoffController;
 use App\Http\Controllers\LampiranAsesmenController;
 use App\Http\Controllers\PegawaiController;
 use App\Http\Controllers\PengajuanPenilaianController;
@@ -23,6 +24,7 @@ use App\Http\Controllers\SubIndikatorController;
 use App\Http\Controllers\SuksesorController;
 use App\Http\Controllers\SyaratSuksesiController;
 use App\Http\Controllers\UmpanBalik360Controller;
+use App\Http\Controllers\VerifikatorPengajuanController;
 use Illuminate\Support\Facades\Route;
 
 // Admin Authentication Routes (no middleware)
@@ -139,6 +141,7 @@ Route::middleware(['log.api.requests', 'verify.api.token', 'whitelist.ip'])->gro
     Route::delete('konselors/{id}', [KonselorController::class, 'destroy']);
 
     // Konselor Portal Routes (strictly scoped to logged-in counselor via X-User-Nip)
+    Route::get('konselor-portal/pegawais', [KonselorPortalController::class, 'getUnitPegawais']);
     Route::get('konselor-portal/pegawai/{pegawai_nip}/access', [KonselorPortalController::class, 'canViewPegawaiDetail']);
     Route::get('konselor-portal/jadwals', [KonselorPortalController::class, 'getJadwals']);
     Route::post('konselor-portal/jadwals/sync', [KonselorPortalController::class, 'syncJadwals']);
@@ -155,6 +158,10 @@ Route::middleware(['log.api.requests', 'verify.api.token', 'whitelist.ip'])->gro
     Route::post('konselor-portal/konselings/{id}/catatan-attachment', [KonselorPortalController::class, 'uploadCatatanAttachment']);
     Route::delete('konselor-portal/konselings/{id}/catatan-attachment', [KonselorPortalController::class, 'deleteCatatanAttachment']);
 
+    // Kotak Talenta Cut-off Settings
+    Route::get('kotak-talenta/cutoff', [KotakTalentaCutoffController::class, 'show']);
+    Route::put('kotak-talenta/cutoff', [KotakTalentaCutoffController::class, 'update']);
+
     // Konseling Employee & Admin Routes
     Route::get('konselings', [KonselingController::class, 'adminIndex']);
     Route::get('konselings/pegawai/{pegawai_id}/available-info', [KonselingController::class, 'availableInfo']);
@@ -165,4 +172,17 @@ Route::middleware(['log.api.requests', 'verify.api.token', 'whitelist.ip'])->gro
     Route::get('konselings/{id}/catatan-attachment', [KonselingController::class, 'downloadCatatanAttachment']);
     Route::post('konselings', [KonselingController::class, 'store']);
     Route::delete('konselings/{id}', [KonselingController::class, 'destroy']);
+
+    // Verifikator Pengajuan & Akses Penempatan Talenta Routes
+    Route::get('verifikator-pengajuans/by-nip/{nip}', [VerifikatorPengajuanController::class, 'byNip']);
+    Route::get('verifikator-pengajuans/indikator-options', [VerifikatorPengajuanController::class, 'indikatorOptions']);
+    Route::get('verifikator-pengajuans', [VerifikatorPengajuanController::class, 'index']);
+    Route::post('verifikator-pengajuans', [VerifikatorPengajuanController::class, 'store']);
+    Route::put('verifikator-pengajuans/{id}', [VerifikatorPengajuanController::class, 'update']);
+    Route::delete('verifikator-pengajuans/{id}', [VerifikatorPengajuanController::class, 'destroy']);
+
+    // Verifikator Portal Routes (strictly scoped via X-User-Nip)
+    Route::get('verifikator-portal/pengajuans', [VerifikatorPengajuanController::class, 'portalPengajuans']);
+    Route::post('verifikator-portal/pengajuans/{id}/approve', [VerifikatorPengajuanController::class, 'portalApprove']);
+    Route::post('verifikator-portal/pengajuans/{id}/reject', [VerifikatorPengajuanController::class, 'portalReject']);
 });
