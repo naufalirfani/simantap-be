@@ -7,6 +7,7 @@ use App\Models\JenisJabatan;
 use App\Models\Pegawai;
 use App\Models\Penilaian;
 use App\Models\PetaJabatan;
+use App\Services\KotakTalentaCutoffService;
 use App\Services\PenilaianSyncService;
 use Illuminate\Console\Command;
 use Illuminate\Http\Client\Pool;
@@ -190,6 +191,23 @@ class SyncPegawai extends Command
             $this->info("Fetched {$totalRecords} records total");
             $this->info("Synced: {$totals['synced']} records (Inserted: {$totals['inserted']}, Updated: {$totals['updated']}, Deleted: {$totals['deleted']}, Errors: {$totals['errors']})");
             Log::info('Database sync completed', $totals);
+
+            if (KotakTalentaCutoffService::isCutoffPassed()) {
+                $this->info('Cutoff telah terlewati, perhitungan ulang penilaian dilewati.');
+                Log::info('Pegawai sync: penilaian recalculation skipped because cutoff has passed');
+            } else {
+                $this->info('Recalculating penilaian from synced pegawai data...');
+                $penilaianResult = app(PenilaianSyncService::class)->syncPenilaian(
+                    ! empty($seenApiNips) ? array_keys($seenApiNips) : null,
+                    true
+                );
+                $this->info("Penilaian recalculated (Updated: {$penilaianResult['updated']}, Errors: " . count($penilaianResult['errors']) . ')');
+                Log::info('Pegawai sync: penilaian recalculated', [
+                    'updated' => $penilaianResult['updated'],
+                    'errors_count' => count($penilaianResult['errors']),
+                ]);
+            }
+
             (new StatistikController())->sync();
             Pegawai::bumpFotoCacheVersion();
             $this->info('Synchronization completed successfully!');

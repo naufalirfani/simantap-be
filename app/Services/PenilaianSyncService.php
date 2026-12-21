@@ -518,24 +518,25 @@ class PenilaianSyncService
      *
      * @param  Pegawai  $pegawai  used to read/write the DB cache
      */
+    public function resolveKuadranFromRecords(?array $records): ?string
+    {
+        if (empty($records)) {
+            return null;
+        }
+        usort($records, fn ($a, $b) => (int) ($b['tahun'] ?? 0) - (int) ($a['tahun'] ?? 0));
+        $latest = $records[0];
+
+        return ! empty($latest['kuadranKinerja']) ? (string) $latest['kuadranKinerja'] : null;
+    }
+
     public function fetchKuadranKinerjaSKP(string $nip, Pegawai $pegawai): ?string
     {
-        $resolveKuadran = static function (?array $records): ?string {
-            if (empty($records)) {
-                return null;
-            }
-            usort($records, fn ($a, $b) => (int) ($b['tahun'] ?? 0) - (int) ($a['tahun'] ?? 0));
-            $latest = $records[0];
-
-            return ! empty($latest['kuadranKinerja']) ? (string) $latest['kuadranKinerja'] : null;
-        };
-
         $master = $this->fetchMasterPegawaiFromOkk($nip, $pegawai);
         $records = ($master !== null && ! empty($master['riwayat_skp']))
             ? $master['riwayat_skp']
             : (is_array($pegawai->riwayat_skp) ? $pegawai->riwayat_skp : []);
 
-        $kuadran = $resolveKuadran($records);
+        $kuadran = $this->resolveKuadranFromRecords($records);
         if ($kuadran === null) {
             Log::warning("SKP API: kuadranKinerja not found for NIP {$nip}");
         }
@@ -2075,9 +2076,10 @@ class PenilaianSyncService
      * Recalculate and upsert penilaian records for all (or specific) pegawai.
      *
      * @param  array|null  $filterNips  When provided, only pegawai with these NIPs are processed.
+     * @param  bool  $fromLocalCache  When true, score directly from locally cached pegawai riwayat_* fields without external API calls.
      * @return array{updated: int, errors: array}
      */
-    public function syncPenilaian(?array $filterNips = null): array
+    public function syncPenilaian(?array $filterNips = null, bool $fromLocalCache = false): array
     {
         set_time_limit(600);
         ini_set('memory_limit', '512M');
@@ -2244,6 +2246,7 @@ class PenilaianSyncService
         $query->chunk(25, function ($pegawais) use (
             &$updated,
             &$errors,
+            $fromLocalCache,
             $allSub,
             $instrBySub,
             $standarMap,
@@ -2289,36 +2292,48 @@ class PenilaianSyncService
                         : (is_numeric($e) ? (float) $e : 0.0);
                 };
 
-                // Fetch SKP kuadranKinerja string once per pegawai
+                // Resolve SKP kuadranKinerja string once per pegawai
                 $skpKuadran = null;
                 if (count($skpIds) > 0 && $nipStr !== '') {
-                    $skpKuadran = $this->fetchKuadranKinerjaSKP($nipStr, $pegawai);
+                    $skpKuadran = $fromLocalCache
+                        ? $this->resolveKuadranFromRecords(is_array($pegawai->riwayat_skp) ? $pegawai->riwayat_skp : [])
+                        : $this->fetchKuadranKinerjaSKP($nipStr, $pegawai);
                 }
 
-                // Fetch hukuman disiplin records once per pegawai
+                // Resolve hukuman disiplin records once per pegawai
                 $hukumanRecords = null;
                 if (count($integritasIds) > 0 && $nipStr !== '') {
-                    $hukumanRecords = $this->fetchHukumanDisiplin($nipStr, $pegawai);
+                    $hukumanRecords = $fromLocalCache
+                        ? (is_array($pegawai->riwayat_hukdis) ? $pegawai->riwayat_hukdis : null)
+                        : $this->fetchHukumanDisiplin($nipStr, $pegawai);
                 }
 
-                // Fetch riwayat jabatan records once per pegawai (Lama Jabatan & Keragaman)
+                // Resolve riwayat jabatan records once per pegawai (Lama Jabatan & Keragaman)
                 $riwayatJabatan = null;
                 if ((count($lamaJabatanIds) > 0 || count($keragamanIds) > 0) && $nipStr !== '') {
-                    $riwayatJabatan = $this->fetchRiwayatJabatan($nipStr, $pegawai);
+                    $riwayatJabatan = $fromLocalCache
+                        ? (is_array($pegawai->riwayat_jabatan) ? $pegawai->riwayat_jabatan : null)
+                        : $this->fetchRiwayatJabatan($nipStr, $pegawai);
                 }
 
-                // Fetch riwayat kursus once per pegawai (Pengembangan Kompetensi + Diklat Fungsional)
+                // Resolve riwayat kursus once per pegawai (Pengembangan Kompetensi + Diklat Fungsional)
                 $riwayatPengembanganKompetensi = null;
                 if ((count($pengembanganKompetensiIds) > 0 || count($diklatIds) > 0) && $nipStr !== '') {
-                    $riwayatPengembanganKompetensi = $this->fetchRiwayatPengembanganKompetensi($nipStr, $pegawai);
+                    $riwayatPengembanganKompetensi = $fromLocalCache
+                        ? (is_array($pegawai->riwayat_pengembangan_kompetensi) ? $pegawai->riwayat_pengembangan_kompetensi : null)
+                        : $this->fetchRiwayatPengembanganKompetensi($nipStr, $pegawai);
                 }
 
-                // Fetch riwayat diklat struktural and sertifikasi once per pegawai
+                // Resolve riwayat diklat struktural and sertifikasi once per pegawai
                 // Note: riwayat_sertifikasi is only pulled/saved to DB here; scoring uses approved PengajuanPenilaian.
                 $riwayatDiklat = null;
                 if (count($diklatIds) > 0 && $nipStr !== '') {
-                    $riwayatDiklat = $this->fetchRiwayatDiklatStruktural($nipStr, $pegawai);
-                    $this->fetchRiwayatSertifikasi($nipStr, $pegawai);
+                    if ($fromLocalCache) {
+                        $riwayatDiklat = is_array($pegawai->riwayat_diklat) ? $pegawai->riwayat_diklat : null;
+                    } else {
+                        $riwayatDiklat = $this->fetchRiwayatDiklatStruktural($nipStr, $pegawai);
+                        $this->fetchRiwayatSertifikasi($nipStr, $pegawai);
+                    }
                 }
 
                 $pegawaiId = (string) ($pegawai->id ?? '');
