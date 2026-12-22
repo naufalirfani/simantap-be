@@ -123,6 +123,7 @@ Route::middleware(['log.api.requests', 'verify.api.token', 'whitelist.ip'])->gro
     Route::get('pengajuan-penilaians/{id}/download', [PengajuanPenilaianController::class, 'download'])->name('pengajuan-penilaians.download');
     Route::post('pengajuan-penilaians/{id}/approve', [PengajuanPenilaianController::class, 'approve']);
     Route::post('pengajuan-penilaians/{id}/reject', [PengajuanPenilaianController::class, 'reject']);
+    Route::post('pengajuan-penilaians/{id}/status', [PengajuanPenilaianController::class, 'updateStatus']);
     Route::apiResource('pengajuan-penilaians', PengajuanPenilaianController::class);
 
     // Setting Bobot 360 Routes
@@ -171,6 +172,7 @@ Route::middleware(['log.api.requests', 'verify.api.token', 'whitelist.ip'])->gro
     Route::get('konselings/{id}/questions/{question_id}/attachment', [KonselingController::class, 'downloadQuestionAttachment']);
     Route::get('konselings/{id}/catatan-attachment', [KonselingController::class, 'downloadCatatanAttachment']);
     Route::post('konselings', [KonselingController::class, 'store']);
+    Route::post('konselings/{id}/status', [KonselingController::class, 'adminUpdateStatus']);
     Route::delete('konselings/{id}', [KonselingController::class, 'destroy']);
 
     // Verifikator Pengajuan & Akses Penempatan Talenta Routes

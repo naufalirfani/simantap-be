@@ -709,4 +709,67 @@ class KonselingController extends Controller
             'Content-Disposition' => 'inline; filename="' . $filename . '"',
         ]);
     }
+
+    /**
+     * Allow Admin to change counseling status freely regardless of current status.
+     */
+    public function adminUpdateStatus(Request $request, string $id)
+    {
+        $konseling = Konseling::find($id);
+        if (!$konseling) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Data konseling tidak ditemukan.',
+            ], Response::HTTP_NOT_FOUND);
+        }
+
+        try {
+            $validated = $request->validate([
+                'status' => 'required|in:Diajukan,Diterima,Selesai,Ditolak,Dibatalkan',
+                'catatan_konselor' => 'nullable|string|max:4000',
+            ]);
+
+            $newStatus = $validated['status'];
+            $update = ['status' => $newStatus];
+            $now = now();
+
+            if ($newStatus === 'Diterima') {
+                $update['approved_at'] = $konseling->approved_at ?? $now;
+            } elseif ($newStatus === 'Ditolak') {
+                $update['rejected_at'] = $now;
+            } elseif ($newStatus === 'Dibatalkan') {
+                $update['cancelled_at'] = $now;
+            } elseif ($newStatus === 'Selesai') {
+                $update['completed_at'] = $now;
+            } elseif ($newStatus === 'Diajukan') {
+                $update['approved_at'] = null;
+                $update['rejected_at'] = null;
+                $update['cancelled_at'] = null;
+                $update['completed_at'] = null;
+            }
+
+            if (array_key_exists('catatan_konselor', $validated)) {
+                $update['catatan_konselor'] = $validated['catatan_konselor'];
+            }
+
+            $konseling->update($update);
+            $konseling->load([
+                'pegawai:' . self::PEGAWAI_COLUMNS,
+                'konselor:id,pegawai_id,status',
+                'konselor.pegawai:' . self::PEGAWAI_COLUMNS,
+            ]);
+
+            return response()->json([
+                'success' => true,
+                'data' => $konseling,
+                'message' => "Status konseling berhasil diubah menjadi {$newStatus}.",
+            ], Response::HTTP_OK);
+        } catch (ValidationException $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Validasi gagal',
+                'errors' => $e->errors(),
+            ], Response::HTTP_UNPROCESSABLE_ENTITY);
+        }
+    }
 }

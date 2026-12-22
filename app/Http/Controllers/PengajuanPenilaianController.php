@@ -516,6 +516,15 @@ class PengajuanPenilaianController extends Controller
                 'catatan_admin' => $validated['catatan_admin'],
             ]);
 
+            if ($this->isSertifikasiSubindikator((string) $pengajuanPenilaian->subindikator_id)) {
+                $pegawai = $pengajuanPenilaian->pegawai;
+                $subindikator = $pengajuanPenilaian->subindikator;
+                if ($pegawai && $subindikator) {
+                    (new \App\Services\PenilaianSyncService())
+                        ->recalculateDiklatKepemimpinanForPegawai($pegawai, $subindikator);
+                }
+            }
+
             return response()->json([
                 'success' => true,
                 'data' => $this->appendFileUrlsToItem($pengajuanPenilaian),
@@ -536,6 +545,67 @@ class PengajuanPenilaianController extends Controller
             return response()->json([
                 'success' => false,
                 'message' => 'Failed to reject pengajuan penilaian',
+                'error' => $e->getMessage(),
+            ], Response::HTTP_INTERNAL_SERVER_ERROR);
+        }
+    }
+
+    /**
+     * Allow Admin to change pengajuan status freely (Diajukan / Diterima / Ditolak).
+     */
+    public function updateStatus(Request $request, string $id)
+    {
+        try {
+            $pengajuanPenilaian = PengajuanPenilaian::findOrFail($id);
+
+            $validated = $request->validate([
+                'status' => 'required|in:Diajukan,Diterima,Ditolak',
+                'catatan_admin' => 'nullable|string',
+            ]);
+
+            if ($validated['status'] === 'Ditolak' && trim((string) ($validated['catatan_admin'] ?? '')) === '') {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Catatan admin wajib diisi jika status diubah menjadi Ditolak.',
+                ], Response::HTTP_UNPROCESSABLE_ENTITY);
+            }
+
+            $pengajuanPenilaian->update([
+                'status' => $validated['status'],
+                'catatan_admin' => array_key_exists('catatan_admin', $validated)
+                    ? $validated['catatan_admin']
+                    : $pengajuanPenilaian->catatan_admin,
+            ]);
+
+            if ($this->isSertifikasiSubindikator((string) $pengajuanPenilaian->subindikator_id)) {
+                $pegawai = $pengajuanPenilaian->pegawai;
+                $subindikator = $pengajuanPenilaian->subindikator;
+                if ($pegawai && $subindikator) {
+                    (new \App\Services\PenilaianSyncService())
+                        ->recalculateDiklatKepemimpinanForPegawai($pegawai, $subindikator);
+                }
+            }
+
+            return response()->json([
+                'success' => true,
+                'data' => $this->appendFileUrlsToItem($pengajuanPenilaian),
+                'message' => 'Status pengajuan penilaian berhasil diubah menjadi ' . $validated['status'],
+            ], Response::HTTP_OK);
+        } catch (\Illuminate\Database\Eloquent\ModelNotFoundException $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Pengajuan penilaian not found',
+            ], Response::HTTP_NOT_FOUND);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Validation failed',
+                'errors' => $e->errors(),
+            ], Response::HTTP_UNPROCESSABLE_ENTITY);
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Gagal mengubah status pengajuan penilaian',
                 'error' => $e->getMessage(),
             ], Response::HTTP_INTERNAL_SERVER_ERROR);
         }
