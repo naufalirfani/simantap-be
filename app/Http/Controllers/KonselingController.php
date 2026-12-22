@@ -122,8 +122,8 @@ class KonselingController extends Controller
                     $sStart = $cursor->format('H:i');
                     $sEnd = $slotEnd->format('H:i');
 
-                    // Skip past slots for today
-                    $isPast = $date->isToday() && $cursor->lte($now->copy()->addMinutes(15));
+                    // Skip slots that have already ended today (allow booking until jam_selesai)
+                    $isPast = $date->isToday() && $slotEnd->lte($now);
 
                     // Check partial unavailable overlap
                     $isBlocked = $dayUnavailable->contains(function ($u) use ($sStart, $sEnd) {
