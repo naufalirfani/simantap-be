@@ -8,6 +8,7 @@ use App\Models\KonselorJadwal;
 use App\Models\KonselorUnavailableDate;
 use App\Models\Pegawai;
 use App\Models\PetaJabatan;
+use App\Services\PenilaianLogService;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
@@ -718,7 +719,7 @@ class KonselorPortalController extends Controller
         }
 
         $query = Pegawai::with([
-            'penilaian:id,pegawai_id,kotak_talenta,nilai_potensial,nilai_kinerja',
+            'penilaian:id,pegawai_id,penilaian',
         ])->select([
             'id',
             'pegawai_id',
@@ -754,23 +755,31 @@ class KonselorPortalController extends Controller
             });
         }
 
-        if ($request->filled('kotak_talenta')) {
-            $kotak = (int) $request->query('kotak_talenta');
-            if ($kotak >= 1 && $kotak <= 9) {
-                $query->whereHas('penilaian', fn ($p) => $p->where('kotak_talenta', $kotak));
-            }
-        }
+        $logService = app(PenilaianLogService::class);
+        $filterKotak = $request->filled('kotak_talenta') ? (int) $request->query('kotak_talenta') : null;
 
-        $pegawais = $query->orderBy('name')->get()->map(function ($p) use ($nodeToRoot, $unitNameByRootId, $unitNamesLower) {
+        $pegawais = $query->orderBy('name')->get()->map(function ($p) use ($nodeToRoot, $unitNameByRootId, $unitNamesLower, $logService) {
             $rootId = $p->peta_jabatan_id ? ($nodeToRoot[(string) $p->peta_jabatan_id] ?? null) : null;
             $assignedUnit = $rootId ? ($unitNameByRootId[$rootId] ?? null) : null;
             if (!$assignedUnit && $p->unit_organisasi_name) {
                 $assignedUnit = $unitNamesLower[mb_strtolower(trim((string) $p->unit_organisasi_name))] ?? null;
             }
+            $computed = $p->penilaian ? $logService->computeScoresAndKotak($p->penilaian->penilaian) : null;
             $arr = $p->toArray();
             $arr['assigned_unit'] = $assignedUnit;
+            $arr['penilaian'] = $computed ? [
+                'kotak_talenta' => $computed['kotak_id'],
+                'kotak_kategori' => $computed['kotak_kategori'] ?? null,
+                'kotak_warna' => $computed['kotak_warna'] ?? null,
+            ] : null;
             return $arr;
         });
+
+        if ($filterKotak !== null && $filterKotak >= 1 && $filterKotak <= 9) {
+            $pegawais = $pegawais->filter(
+                fn ($p) => (int) ($p['penilaian']['kotak_talenta'] ?? 0) === $filterKotak
+            )->values();
+        }
 
         return response()->json([
             'success' => true,

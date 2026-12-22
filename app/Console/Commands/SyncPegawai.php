@@ -326,6 +326,9 @@ class SyncPegawai extends Command
                     $formattedJenisJabatan = $rawJenisJabatan !== ''
                         ? Str::title(str_replace('_', ' ', mb_strtolower($rawJenisJabatan)))
                         : null;
+                    if ($formattedJenisJabatan === 'Jabatan Pelaksana') {
+                        $formattedJenisJabatan = 'Pelaksana';
+                    }
 
                     $pegawaiData = [
                         'pegawai_id' => $pegawai?->pegawai_id ?? ($profileJson['id'] ?? (string) Str::uuid()),

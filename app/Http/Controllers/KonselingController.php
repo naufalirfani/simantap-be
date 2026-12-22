@@ -310,6 +310,12 @@ class KonselingController extends Controller
             ];
         })->filter(fn ($ind) => $ind['sub_indikators']->isNotEmpty())->values();
 
+        $defaultNoWa = $pegawai->no_wa ?: Konseling::where('pegawai_id', $pegawai->id)
+            ->whereNotNull('no_wa')
+            ->where('no_wa', '!=', '')
+            ->orderByDesc('created_at')
+            ->value('no_wa');
+
         return response()->json([
             'success' => true,
             'data' => [
@@ -317,6 +323,7 @@ class KonselingController extends Controller
                 'peta_jabatan_id' => $targetUnit->id,
                 'konselors' => $resultKonselors,
                 'indikators' => $indikators,
+                'default_no_wa' => $defaultNoWa ?: '',
             ],
         ], Response::HTTP_OK);
     }
@@ -346,11 +353,14 @@ class KonselingController extends Controller
 
         $active = $list->first(fn ($item) => in_array($item->status, ['Diajukan', 'Diterima'], true));
 
+        $defaultNoWa = $pegawai->no_wa ?: $list->first(fn ($item) => !empty($item->no_wa))?->no_wa;
+
         return response()->json([
             'success' => true,
             'data' => $list,
             'has_active_konseling' => (bool) $active,
             'active_konseling' => $active,
+            'default_no_wa' => $defaultNoWa ?: '',
         ], Response::HTTP_OK);
     }
 
@@ -368,11 +378,15 @@ class KonselingController extends Controller
                 'tanggal' => 'required|date|after_or_equal:today',
                 'jam_mulai' => 'required|date_format:H:i',
                 'jam_selesai' => 'required|date_format:H:i',
+                'no_wa' => 'required|string|max:30|regex:/^[0-9+\-\s]{8,25}$/',
                 'keperluan' => 'required|string|max:2000',
                 'pertanyaan' => 'nullable|array',
                 'pertanyaan.*' => 'required|string|max:1000',
                 'subindikator_ids' => 'nullable|array',
                 'subindikator_ids.*' => 'required|uuid|exists:subindikators,id',
+            ], [
+                'no_wa.required' => 'Nomor WhatsApp wajib diisi untuk komunikasi lebih lanjut.',
+                'no_wa.regex' => 'Format Nomor WhatsApp tidak valid (minimal 8 digit angka).',
             ]);
 
             // Enforce 1 active counseling per employee until Selesai / Ditolak / Dibatalkan
@@ -469,10 +483,17 @@ class KonselingController extends Controller
                     return null;
                 }
 
+                $cleanNoWa = trim((string) $validated['no_wa']);
+                if ($pegawai->no_wa !== $cleanNoWa) {
+                    $pegawai->no_wa = $cleanNoWa;
+                    $pegawai->saveQuietly();
+                }
+
                 return Konseling::create([
                     'pegawai_id' => $validated['pegawai_id'],
                     'konselor_id' => $konselor->id,
                     'unit_kerja' => $targetUnit?->unit_kerja ?? $pegawai->unit_organisasi_name,
+                    'no_wa' => $cleanNoWa,
                     'tanggal' => $validated['tanggal'],
                     'jam_mulai' => $validated['jam_mulai'],
                     'jam_selesai' => $validated['jam_selesai'],

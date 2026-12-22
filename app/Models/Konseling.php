@@ -15,6 +15,7 @@ class Konseling extends Model
         'pegawai_id',
         'konselor_id',
         'unit_kerja',
+        'no_wa',
         'tanggal',
         'jam_mulai',
         'jam_selesai',
