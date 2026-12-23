@@ -152,8 +152,9 @@ class SyncPegawai extends Command
             } while ($currentPage <= $lastPage);
 
             // Delete local pegawai records that no longer exist in the API (e.g. retired or mutated)
-            if (! empty($seenApiNips)) {
-                Pegawai::select(['id', 'nip', 'name'])->chunk(200, function ($chunk) use ($seenApiNips, &$totals) {
+            // Guard: only delete when all expected records from API were retrieved
+            if (! empty($seenApiNips) && $total > 0 && count($seenApiNips) >= $total) {
+                Pegawai::select(['id', 'nip', 'name'])->chunkById(200, function ($chunk) use ($seenApiNips, &$totals) {
                     foreach ($chunk as $stale) {
                         $staleNip = trim((string) ($stale->nip ?? ''));
                         if ($staleNip !== '' && isset($seenApiNips[$staleNip])) {
@@ -186,6 +187,11 @@ class SyncPegawai extends Command
                         }
                     }
                 });
+            } elseif (! empty($seenApiNips)) {
+                Log::warning('Skipped deleting stale pegawai because retrieved unique NIPs is less than API total', [
+                    'seen_nips' => count($seenApiNips),
+                    'api_total' => $total,
+                ]);
             }
 
             $this->info("Fetched {$totalRecords} records total");
@@ -280,14 +286,17 @@ class SyncPegawai extends Command
                     $extracted = PenilaianSyncService::extractMasterPegawaiData($item);
                     $profileJson = $extracted['json'] ?? [];
 
-                    // Resolve peta_jabatan_id by matching jabatan and unit
+                    // Resolve peta_jabatan_id by matching jabatan and unit (fallback to st_unor_induk, then jabatan-only)
                     $jabatanName = $item['st_jabatan'] ?? ($profileJson['jabatanNama'] ?? null);
                     $unitName = $item['st_unor_nama'] ?? ($profileJson['unorNama'] ?? null);
+                    $unitIndukName = $item['st_unor_induk'] ?? ($profileJson['unorIndukNama'] ?? null);
                     $petaJabatanId = null;
                     if ($jabatanName) {
                         $jabKey = mb_strtolower(trim((string) $jabatanName));
                         $unitKey = mb_strtolower(trim((string) $unitName));
-                        $petaJabatanId = $petaJabatanMap["{$jabKey}|{$unitKey}"]
+                        $unitIndukKey = mb_strtolower(trim((string) $unitIndukName));
+                        $petaJabatanId = ($unitKey !== '' ? ($petaJabatanMap["{$jabKey}|{$unitKey}"] ?? null) : null)
+                            ?? ($unitIndukKey !== '' ? ($petaJabatanMap["{$jabKey}|{$unitIndukKey}"] ?? null) : null)
                             ?? $petaJabatanMap["{$jabKey}|"]
                             ?? null;
                     }
