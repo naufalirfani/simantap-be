@@ -437,7 +437,7 @@ class SyncPegawai extends Command
     {
         $json = $item['json'] ?? [];
         $eselonLevel = $json['eselonLevel'] ?? null;
-        $jabatanName = $item['jabatan_name'] ?? '';
+        $jabatanName = $item['jabatan_nama'] ?? '';
         $jenisJabatan = strtolower($item['jenis_jabatan'] ?? '');
 
         // Map based on eselonLevel
