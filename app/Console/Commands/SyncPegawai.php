@@ -236,7 +236,7 @@ class SyncPegawai extends Command
     private function syncToDatabase(array $data, array $jenisJabatanMap, array $petaJabatanMap, array &$totals): void
     {
         $pageNips = array_values(array_filter(array_map(
-            static fn ($row) => trim((string) ($row['nip'] ?? '')),
+            static fn($row) => trim((string) ($row['nip'] ?? '')),
             $data
         )));
         $existingPegawaiByNip = ! empty($pageNips)
@@ -287,18 +287,23 @@ class SyncPegawai extends Command
                     $profileJson = $extracted['json'] ?? [];
 
                     // Resolve peta_jabatan_id by matching jabatan and unit (fallback to st_unor_induk, then jabatan-only)
-                    $jabatanName = $item['st_jabatan'] ?? ($profileJson['jabatanNama'] ?? null);
+                    $jabatanName = $item['sk_jabatan'] ?? ($profileJson['jabatanNama'] ?? null);
                     $unitName = $item['st_unor_nama'] ?? ($profileJson['unorNama'] ?? null);
                     $unitIndukName = $item['st_unor_induk'] ?? ($profileJson['unorIndukNama'] ?? null);
+                    $resolvedUnitName = $unitName;
                     $petaJabatanId = null;
                     if ($jabatanName) {
                         $jabKey = mb_strtolower(trim((string) $jabatanName));
                         $unitKey = mb_strtolower(trim((string) $unitName));
                         $unitIndukKey = mb_strtolower(trim((string) $unitIndukName));
-                        $petaJabatanId = ($unitKey !== '' ? ($petaJabatanMap["{$jabKey}|{$unitKey}"] ?? null) : null)
-                            ?? ($unitIndukKey !== '' ? ($petaJabatanMap["{$jabKey}|{$unitIndukKey}"] ?? null) : null)
-                            ?? $petaJabatanMap["{$jabKey}|"]
-                            ?? null;
+                        if ($unitKey !== '' && isset($petaJabatanMap["{$jabKey}|{$unitKey}"])) {
+                            $petaJabatanId = $petaJabatanMap["{$jabKey}|{$unitKey}"];
+                        } elseif ($unitIndukKey !== '' && isset($petaJabatanMap["{$jabKey}|{$unitIndukKey}"])) {
+                            $petaJabatanId = $petaJabatanMap["{$jabKey}|{$unitIndukKey}"];
+                            $resolvedUnitName = $unitIndukName;
+                        } else {
+                            $petaJabatanId = $petaJabatanMap["{$jabKey}|"] ?? null;
+                        }
                     }
 
                     // Resolve jenis_jabatan_id based on eselonLevel and jabatan_name patterns
@@ -339,12 +344,16 @@ class SyncPegawai extends Command
                         $formattedJenisJabatan = 'Pelaksana';
                     }
 
+                    if ($formattedJenisJabatan === 'Fungsional Tertentu') {
+                        $formattedJenisJabatan = 'Fungsional';
+                    }
+
                     $pegawaiData = [
                         'pegawai_id' => $pegawai?->pegawai_id ?? ($profileJson['id'] ?? (string) Str::uuid()),
                         'nip' => $nip,
                         'name' => $resolvedName,
                         'email' => $resolvedEmail,
-                        'unit_organisasi_name' => $unitName,
+                        'unit_organisasi_name' => $resolvedUnitName,
                         'jabatan_name' => $jabatanName,
                         'jenis_jabatan' => $formattedJenisJabatan,
                         'jenis_jabatan_id' => $jenisJabatanId,
@@ -437,7 +446,7 @@ class SyncPegawai extends Command
     {
         $json = $item['json'] ?? [];
         $eselonLevel = $json['eselonLevel'] ?? null;
-        $jabatanName = $item['jabatan_nama'] ?? '';
+        $jabatanName = $item['jabatan_name'] ?? '';
         $jenisJabatan = strtolower($item['jenis_jabatan'] ?? '');
 
         // Map based on eselonLevel
